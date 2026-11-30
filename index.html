@@ -1,0 +1,3519 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>动脉期 CT 分割视觉差分与切片定位工具</title>
+  <style>
+    :root {
+      /* Obsidian Clinical Instrument: neutral warm-graphite surfaces over true diagnostic black */
+      --bg-root: #090a0c;
+      --bg-console: #101215;
+      --bg-sidebar: #121418;
+      --bg-surface: #181b21;
+      --bg-surface-hover: #21252e;
+      --bg-well: #020304;
+      --bg-track: #07080a;
+
+      --hairline: #1f232b;
+      --hairline-strong: #2d3340;
+      --text-primary: #eef0f4;
+      --text-secondary: #a1a8b5;
+      --text-muted: #6c7382;
+
+      /* Clinical segmentation & diff colors (preserved verbatim) */
+      --c-vein: #80ae80;
+      --c-kidney: #f1d691;
+      --c-artery: #b17a65;
+      --c-lesion: #6fb8d2;
+      --c-diff: #EC4899;
+
+      /* Single restrained surgical-teal accent */
+      --c-accent: #4fd1c5;
+      --c-accent-dim: rgba(79, 209, 197, 0.14);
+      --c-accent-line: rgba(79, 209, 197, 0.55);
+      --c-loaded: #52c48a;
+      --c-danger: #f87171;
+
+      --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --text-body: 13px;
+      --text-heading: 14px;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100vh;
+      overflow: hidden;
+      background: var(--bg-root);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      line-height: 1.35;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app-shell {
+      display: grid;
+      grid-template-rows: 46px 1fr 44px 44px;
+      width: 100%;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ================= 第一行：单行精密工具栏 ================= */
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 14px;
+      height: 46px;
+      background: var(--bg-console);
+      border-bottom: 1px solid var(--hairline);
+      position: relative;
+      z-index: 20;
+    }
+
+    .top-left {
+      display: flex;
+      align-items: center;
+      flex-wrap: nowrap;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .toolbar-divider {
+      width: 1px;
+      height: 18px;
+      background: var(--hairline-strong);
+      flex-shrink: 0;
+    }
+
+    /* 连接式文件上传条 */
+    .file-strip {
+      display: inline-flex;
+      align-items: stretch;
+      height: 30px;
+      border-radius: 5px;
+      background: var(--bg-surface);
+      border: 1px solid var(--hairline-strong);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .file-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 10px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      font-size: var(--text-body);
+      font-weight: 500;
+      max-width: 118px;
+      white-space: nowrap;
+      transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out);
+    }
+
+    .file-btn + .file-btn {
+      border-left: 1px solid var(--hairline);
+    }
+
+    .file-btn:hover {
+      background: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+
+    .file-btn::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2px;
+      background: transparent;
+      transition: background-color 160ms var(--ease-out);
+    }
+
+    .file-btn.loaded {
+      background: rgba(82, 196, 138, 0.08);
+      color: var(--text-primary);
+    }
+
+    .file-btn.loaded::after {
+      background: var(--c-loaded);
+    }
+
+    .file-btn.loading {
+      color: var(--c-accent);
+      pointer-events: none;
+    }
+
+    .file-btn.loading::after {
+      background: var(--c-accent);
+    }
+
+    .file-btn input[type="file"] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: pointer;
+      width: 100%;
+      height: 100%;
+    }
+
+    .file-btn-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* 连接式解剖类别切换分段条 */
+    .filter-strip {
+      display: inline-flex;
+      align-items: stretch;
+      height: 30px;
+      border-radius: 5px;
+      background: var(--bg-track);
+      border: 1px solid var(--hairline);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .check-chip {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 9px;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: var(--text-body);
+      white-space: nowrap;
+      transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
+    }
+
+    .filter-strip .check-chip + .check-chip {
+      border-left: 1px solid var(--hairline);
+    }
+
+    .check-chip:hover {
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-secondary);
+    }
+
+    .check-chip.active {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+    }
+
+    /* 保留原生 checkbox 用于无障碍与原有脚本逻辑，外观转为分段或开关 */
+    .sr-checkbox {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      flex-shrink: 0;
+      opacity: 0.4;
+      transition: opacity 150ms var(--ease-out);
+    }
+
+    .check-chip.active .swatch {
+      opacity: 1;
+    }
+
+    /* 开关控件：高亮差异 / 反转Z轴 */
+    .switch-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .switch-item {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      font-size: var(--text-body);
+      white-space: nowrap;
+      transition: color 150ms var(--ease-out);
+    }
+
+    .switch-item:hover {
+      color: var(--text-primary);
+    }
+
+    .switch-item.active {
+      color: var(--text-primary);
+    }
+
+    .switch-track {
+      position: relative;
+      width: 28px;
+      height: 16px;
+      border-radius: 999px;
+      background: #232730;
+      border: 1px solid var(--hairline-strong);
+      flex-shrink: 0;
+      transition: background-color 180ms var(--ease-out), border-color 180ms var(--ease-out);
+    }
+
+    .switch-knob {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #8c93a3;
+      transition: transform 180ms var(--ease-out), background-color 180ms var(--ease-out);
+    }
+
+    .switch-item.active .switch-track {
+      background: var(--c-accent-dim);
+      border-color: var(--c-accent-line);
+    }
+
+    .switch-item.active .switch-knob {
+      transform: translateX(12px);
+      background: var(--c-accent);
+    }
+
+    .switch-item.diff-chip.active .switch-track {
+      background: rgba(236, 72, 153, 0.22);
+      border-color: rgba(236, 72, 153, 0.72);
+    }
+
+    .switch-item.diff-chip.active .switch-knob {
+      background: var(--c-diff);
+    }
+
+    .op-hint {
+      color: var(--text-muted);
+      font-size: var(--text-body);
+      white-space: nowrap;
+    }
+
+    /* 右侧体素实时读数（等宽数字对齐，无多余边框笼子） */
+    .probe-readout {
+      font-variant-numeric: tabular-nums;
+      font-size: var(--text-body);
+      color: var(--text-secondary);
+      white-space: nowrap;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-left: 12px;
+      border-left: 1px solid var(--hairline);
+    }
+
+    .probe-sep {
+      color: var(--hairline-strong);
+    }
+
+    .probe-diff-tag {
+      color: #f472b6;
+      font-weight: 600;
+    }
+
+    /* 顶部错误提示条 */
+    .error-banner {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: #2f1217;
+      border: 1px solid #992233;
+      color: #fecaca;
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-size: var(--text-body);
+      display: none;
+      align-items: center;
+      gap: 10px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+      z-index: 50;
+      max-width: min(90vw, 720px);
+    }
+
+    .error-banner.visible {
+      display: flex;
+    }
+
+    .error-close {
+      background: none;
+      border: none;
+      color: #fca5a5;
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      padding: 0 2px;
+    }
+
+    .error-close:hover {
+      color: #fff;
+    }
+
+    /* ================= 第二行：主工作区（最左侧扁平扩展侧边栏 + 边缘箭头 + 三联诊疗视口） ================= */
+    .workspace-row {
+      display: flex;
+      flex-direction: row;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      min-width: 0;
+      overflow: hidden;
+      background: var(--bg-well);
+    }
+
+    .side-drawer {
+      --sidebar-width: 288px;
+      position: relative;
+      flex: 0 0 auto;
+      width: 0;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--bg-sidebar);
+      transition: width 200ms var(--ease-out);
+    }
+
+    .side-drawer.open {
+      width: var(--sidebar-width);
+    }
+
+    .side-drawer.resizing {
+      transition: none;
+    }
+
+    .sidebar-resizer {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      right: 0;
+      width: 5px;
+      cursor: col-resize;
+      z-index: 15;
+      background: transparent;
+      transition: background-color 150ms var(--ease-out);
+    }
+
+    .sidebar-resizer:hover,
+    .side-drawer.resizing .sidebar-resizer {
+      background: rgba(79, 209, 197, 0.45);
+    }
+
+    /* 紧贴侧边栏边缘的展开(>) / 收起(<)条 */
+    .sidebar-edge-toggle {
+      flex: 0 0 18px;
+      width: 18px;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      background: var(--bg-console);
+      border: none;
+      border-right: 1px solid var(--hairline);
+      color: var(--text-muted);
+      cursor: pointer;
+      outline: none;
+      transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out), border-color 150ms var(--ease-out);
+    }
+
+    .sidebar-edge-toggle:hover {
+      background: var(--bg-surface);
+      border-right-color: var(--c-accent-line);
+      color: var(--c-accent);
+    }
+
+    .sidebar-edge-toggle svg {
+      width: 12px;
+      height: 12px;
+      display: block;
+      transition: transform 200ms var(--ease-out);
+    }
+
+    .sidebar-edge-toggle.open svg {
+      transform: rotate(180deg);
+    }
+
+    .sidebar-inner {
+      display: flex;
+      flex-direction: column;
+      width: var(--sidebar-width);
+      height: 100%;
+      min-height: 0;
+    }
+
+    .sidebar-header {
+      display: flex;
+      align-items: center;
+      height: 30px;
+      padding: 0 14px;
+      background: var(--bg-console);
+      border-bottom: 1px solid var(--hairline);
+      flex-shrink: 0;
+    }
+
+    .sidebar-title {
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .sidebar-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      display: flex;
+      flex-direction: column;
+      scrollbar-width: thin;
+      scrollbar-color: #2d3340 transparent;
+    }
+
+    .sidebar-panels {
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* 扁平无嵌盒设计：以 1px 分隔线区分功能区，无卡片套卡片 */
+    .sidebar-section {
+      border-bottom: 1px solid var(--hairline);
+      overflow: hidden;
+    }
+
+    .sidebar-section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: rgba(255, 255, 255, 0.015);
+      border-bottom: 1px solid var(--hairline);
+      cursor: pointer;
+      gap: 8px;
+    }
+
+    .sidebar-section.collapsed .sidebar-section-header {
+      border-bottom-color: transparent;
+    }
+
+    .sidebar-section-title {
+      font-size: var(--text-heading);
+      font-weight: 600;
+      color: var(--text-primary);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sidebar-section-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .sidebar-badge {
+      font-variant-numeric: tabular-nums;
+      font-size: var(--text-body);
+      color: var(--text-secondary);
+    }
+
+    .sidebar-chevron {
+      color: var(--text-muted);
+      font-size: var(--text-body);
+      line-height: 1;
+      transition: transform 160ms var(--ease-out);
+    }
+
+    .sidebar-section.collapsed .sidebar-chevron {
+      transform: rotate(-90deg);
+    }
+
+    .sidebar-section-body {
+      padding: 0;
+      color: var(--text-secondary);
+      font-size: var(--text-body);
+    }
+
+    .sidebar-section.collapsed .sidebar-section-body {
+      display: none;
+    }
+
+    .sidebar-empty {
+      margin: auto 14px;
+      padding: 20px 14px;
+      border-top: 1px solid var(--hairline);
+      border-bottom: 1px solid var(--hairline);
+      text-align: center;
+      color: var(--text-muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .sidebar-empty-title {
+      font-size: var(--text-heading);
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .sidebar-empty-desc {
+      font-size: var(--text-body);
+      line-height: 1.5;
+      color: var(--text-muted);
+    }
+
+    /* 扩展模块：差异切片排序定位（标题栏自定义色块下拉 + 通栏切片行） */
+    .diff-rank-trigger {
+      height: 26px;
+      min-width: 78px;
+      padding: 0 8px;
+      border-radius: 4px;
+      background: var(--bg-surface);
+      border: 1px solid var(--hairline-strong);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+      outline: none;
+      transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+    }
+
+    .diff-rank-trigger:hover,
+    .diff-rank-trigger.open {
+      border-color: var(--c-accent-line);
+      background: var(--bg-surface-hover);
+    }
+
+    .diff-rank-trigger-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+
+    .diff-rank-caret {
+      width: 11px;
+      height: 11px;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+      transition: transform 160ms var(--ease-out);
+    }
+
+    .diff-rank-trigger.open .diff-rank-caret {
+      transform: rotate(180deg);
+    }
+
+    .diff-rank-swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      flex-shrink: 0;
+      display: inline-block;
+    }
+
+    .diff-rank-menu {
+      position: fixed;
+      z-index: 120;
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 108px;
+      padding: 4px;
+      border-radius: 6px;
+      background: #161920;
+      border: 1px solid var(--hairline-strong);
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+    }
+
+    .diff-rank-menu.open {
+      display: flex;
+    }
+
+    .diff-rank-option {
+      width: 100%;
+      height: 28px;
+      padding: 0 9px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      text-align: left;
+      white-space: nowrap;
+      transition: background-color 120ms var(--ease-out);
+    }
+
+    .diff-rank-option:hover {
+      background: var(--bg-surface-hover);
+    }
+
+    .diff-rank-option.active {
+      background: var(--c-accent-dim);
+      color: var(--c-accent);
+      font-weight: 500;
+    }
+
+    .diff-rank-list {
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - 208px);
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: #2d3340 transparent;
+    }
+
+    .diff-rank-item {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 36px 1fr auto;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border: none;
+      border-bottom: 1px solid var(--hairline);
+      border-left: 2px solid transparent;
+      background: transparent;
+      color: var(--text-primary);
+      cursor: pointer;
+      text-align: left;
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      font-size: var(--text-body);
+      transition: background-color 130ms var(--ease-out), border-left-color 130ms var(--ease-out);
+    }
+
+    .diff-rank-item:hover {
+      background: rgba(255, 255, 255, 0.035);
+    }
+
+    .diff-rank-item.active {
+      background: var(--c-accent-dim);
+      border-left-color: var(--c-accent);
+    }
+
+    .diff-rank-num {
+      color: var(--text-muted);
+      font-size: var(--text-body);
+    }
+
+    .diff-rank-item.top3 .diff-rank-num {
+      color: var(--c-diff);
+      font-weight: 600;
+    }
+
+    .diff-rank-main {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .diff-rank-mm {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .diff-rank-bar-bg {
+      width: 100%;
+      height: 2px;
+      border-radius: 1px;
+      background: rgba(255, 255, 255, 0.07);
+      overflow: hidden;
+    }
+
+    .diff-rank-bar-fill {
+      height: 100%;
+      border-radius: 1px;
+      background: var(--c-diff);
+    }
+
+    .diff-rank-px {
+      font-size: var(--text-body);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .diff-rank-empty {
+      padding: 24px 14px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: var(--text-body);
+    }
+
+    /* 三联并排诊断视口 */
+    .viewport-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--hairline);
+      flex: 1 1 0;
+      min-width: 0;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .viewport-pane {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-well);
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .pane-header {
+      display: flex;
+      align-items: center;
+      height: 30px;
+      padding: 0 12px;
+      background: var(--bg-console);
+      border-bottom: 1px solid var(--hairline);
+      flex-shrink: 0;
+    }
+
+    .pane-title {
+      font-size: var(--text-body);
+      font-weight: 500;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .pane-accent-bar {
+      width: 2px;
+      height: 12px;
+      border-radius: 1px;
+      flex-shrink: 0;
+    }
+
+    .pane-canvas-wrap {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      background: var(--bg-well);
+      overflow: hidden;
+      cursor: crosshair;
+    }
+
+    .pane-canvas-wrap.dragging {
+      cursor: grabbing;
+    }
+
+    .pane-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* ================= 第三行：精密切片游标轨道 ================= */
+    .slice-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 14px;
+      height: 44px;
+      background: var(--bg-console);
+      border-top: 1px solid var(--hairline);
+    }
+
+    .step-btn {
+      height: 30px;
+      padding: 0 11px;
+      border-radius: 5px;
+      background: var(--bg-surface);
+      border: 1px solid var(--hairline-strong);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      font-size: var(--text-body);
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+    }
+
+    .step-btn:hover:not(:disabled) {
+      background: var(--bg-surface-hover);
+      border-color: #464e5e;
+    }
+
+    .step-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .slice-track {
+      position: relative;
+      flex: 1 1 auto;
+      height: 30px;
+      border-radius: 5px;
+      background: var(--bg-track);
+      border: 1px solid var(--hairline-strong);
+      overflow: hidden;
+      cursor: ew-resize;
+      touch-action: none;
+    }
+
+    .slice-track.disabled {
+      cursor: default;
+      opacity: 0.55;
+    }
+
+    .heatmap-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      pointer-events: none;
+    }
+
+    .slice-capsule {
+      position: absolute;
+      top: 2px;
+      bottom: 2px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 12px;
+      border-radius: 4px;
+      background: rgba(24, 27, 33, 0.94);
+      border: 1px solid #444c5c;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      font-size: var(--text-body);
+      font-weight: 500;
+      white-space: nowrap;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+      pointer-events: none;
+      transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+    }
+
+    .slice-track:hover:not(.disabled) .slice-capsule,
+    .slice-track.scrubbing .slice-capsule {
+      border-color: var(--c-accent);
+      background: #1b222b;
+    }
+
+    /* ================= 第四行：底部仪器控制台 ================= */
+    .bottom-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 0 14px;
+      height: 44px;
+      background: var(--bg-sidebar);
+      border-top: 1px solid var(--hairline);
+    }
+
+    .bottom-left,
+    .bottom-center,
+    .bottom-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .bottom-center {
+      flex: 0 1 320px;
+      justify-content: center;
+    }
+
+    .field-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-secondary);
+      font-size: var(--text-body);
+      white-space: nowrap;
+    }
+
+    .num-input {
+      width: 68px;
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 4px;
+      background: var(--bg-track);
+      border: 1px solid var(--hairline-strong);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      font-size: var(--text-body);
+      outline: none;
+      transition: border-color 140ms var(--ease-out);
+    }
+
+    .num-input:focus {
+      border-color: var(--c-accent);
+    }
+
+    /* 连接式预设组 */
+    .preset-strip {
+      display: inline-flex;
+      align-items: stretch;
+      height: 28px;
+      border-radius: 5px;
+      background: var(--bg-surface);
+      border: 1px solid var(--hairline-strong);
+      overflow: hidden;
+    }
+
+    .preset-strip .action-btn {
+      height: 100%;
+      border: none;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .preset-strip .action-btn + .action-btn {
+      border-left: 1px solid var(--hairline);
+    }
+
+    .action-btn {
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 5px;
+      background: var(--bg-surface);
+      border: 1px solid var(--hairline-strong);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+    }
+
+    .action-btn:hover:not(:disabled) {
+      background: var(--bg-surface-hover);
+      border-color: #464e5e;
+    }
+
+    .action-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .action-btn.primary {
+      background: rgba(79, 209, 197, 0.16);
+      border-color: var(--c-accent-line);
+      color: var(--c-accent);
+    }
+
+    .action-btn.primary:hover:not(:disabled) {
+      background: rgba(79, 209, 197, 0.24);
+      border-color: var(--c-accent);
+    }
+
+    /* 硬件推子风格透明度滑块 */
+    .opacity-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 150px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--hairline-strong);
+      outline: none;
+      cursor: pointer;
+    }
+
+    .opacity-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--c-accent);
+      border: 2px solid var(--bg-sidebar);
+      cursor: pointer;
+      transition: transform 140ms var(--ease-out);
+    }
+
+    .opacity-slider::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+    }
+
+    .opacity-slider::-moz-range-thumb {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--c-accent);
+      border: 2px solid var(--bg-sidebar);
+      cursor: pointer;
+    }
+
+    .opacity-value {
+      font-variant-numeric: tabular-nums;
+      color: var(--text-primary);
+      width: 40px;
+      text-align: right;
+      font-size: var(--text-body);
+    }
+
+    @media (max-width: 1680px) {
+      .op-hint,
+      .op-hint-divider {
+        display: none;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 第一行：顶部精密控制栏 -->
+    <header class="top-bar">
+      <div class="top-left">
+        <div class="file-strip">
+          <label class="file-btn" id="btn-ct" title="加载原始动脉期 CT (.nii.gz)">
+            <span class="file-btn-label" id="lbl-ct">原始 CT</span>
+            <input type="file" id="input-ct" accept=".nii,.nii.gz,.gz" />
+          </label>
+          <label class="file-btn" id="btn-iqqa" title="加载 iQQA 分割文件 (.nii.gz)">
+            <span class="file-btn-label" id="lbl-iqqa">iQQA 分割</span>
+            <input type="file" id="input-iqqa" accept=".nii,.nii.gz,.gz" />
+          </label>
+          <label class="file-btn" id="btn-fused" title="加载融合版分割文件 (.nii.gz)">
+            <span class="file-btn-label" id="lbl-fused">融合分割</span>
+            <input type="file" id="input-fused" accept=".nii,.nii.gz,.gz" />
+          </label>
+        </div>
+
+        <div class="filter-strip" id="label-filters">
+          <label class="check-chip active" data-label="1">
+            <input class="sr-checkbox" type="checkbox" checked data-label-id="1" />
+            <span class="swatch" style="background: var(--c-vein);"></span>
+            <span>1:肾静脉</span>
+          </label>
+          <label class="check-chip active" data-label="2">
+            <input class="sr-checkbox" type="checkbox" checked data-label-id="2" />
+            <span class="swatch" style="background: var(--c-kidney);"></span>
+            <span>2:肾脏</span>
+          </label>
+          <label class="check-chip active" data-label="3">
+            <input class="sr-checkbox" type="checkbox" checked data-label-id="3" />
+            <span class="swatch" style="background: var(--c-artery);"></span>
+            <span>3:肾动脉</span>
+          </label>
+          <label class="check-chip active" data-label="4">
+            <input class="sr-checkbox" type="checkbox" checked data-label-id="4" />
+            <span class="swatch" style="background: var(--c-lesion);"></span>
+            <span>4:病灶</span>
+          </label>
+        </div>
+
+        <div class="switch-group">
+          <label class="switch-item diff-chip active" id="chip-diff">
+            <input class="sr-checkbox" type="checkbox" id="chk-diff" checked />
+            <span class="switch-track"><span class="switch-knob"></span></span>
+            <span>高亮差异</span>
+          </label>
+          <label class="switch-item" id="chip-invert-z" title="切换 N-1-k 切片索引顺序以对齐 3D Slicer">
+            <input class="sr-checkbox" type="checkbox" id="chk-invert-z" />
+            <span class="switch-track"><span class="switch-knob"></span></span>
+            <span>反转Z轴</span>
+          </label>
+        </div>
+
+        <span class="toolbar-divider op-hint-divider"></span>
+        <span class="op-hint">滚轮切层 · Ctrl+滚轮缩放 · 拖拽平移 · 长按Space隐掩码</span>
+      </div>
+
+      <div class="probe-readout" id="probe-readout" title="原始体素坐标 (I, J) | CT HU值 | iQQA标签 | 融合标签">
+        <span id="probe-xy">(--, --)</span>
+        <span class="probe-sep">|</span>
+        <span id="probe-hu">-- HU</span>
+        <span class="probe-sep">|</span>
+        <span id="probe-iqqa">iQQA: --</span>
+        <span class="probe-sep">|</span>
+        <span id="probe-fused">融合: --</span>
+      </div>
+
+      <div class="error-banner" id="error-banner" role="alert">
+        <span id="error-text"></span>
+        <button class="error-close" id="error-close" title="关闭提示">&times;</button>
+      </div>
+    </header>
+
+    <!-- 第二行：主工作区（最左侧可折叠扩展侧边栏 + 边缘展开/收起条 + 三联并排主视口） -->
+    <div class="workspace-row" id="workspace-row">
+      <aside class="side-drawer" id="side-drawer" aria-hidden="true" aria-label="扩展侧边栏">
+        <div class="sidebar-inner">
+          <div class="sidebar-header">
+            <div class="sidebar-title">扩展侧边栏</div>
+          </div>
+          <div class="sidebar-body" id="sidebar-body">
+            <div class="sidebar-panels" id="sidebar-panels"></div>
+            <div class="sidebar-empty" id="sidebar-empty">
+              <div class="sidebar-empty-title">扩展功能插槽已就绪</div>
+              <div class="sidebar-empty-desc">
+                支持通过 <code>SidebarManager.registerPanel()</code> 动态接入新功能模块；展开或拖拽右边缘调宽时，右侧三联影像将自动等比缩放适配。
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="sidebar-resizer" id="sidebar-resizer" title="左右拖动调整侧边栏宽度"></div>
+      </aside>
+
+      <button class="sidebar-edge-toggle" id="btn-sidebar-toggle" type="button" aria-expanded="false" aria-controls="side-drawer" aria-label="展开侧边栏" title="展开侧边栏">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="4,2 8.2,6 4,10"></polyline>
+        </svg>
+      </button>
+
+      <main class="viewport-grid" id="viewport-grid">
+        <section class="viewport-pane">
+          <div class="pane-header">
+            <div class="pane-title">
+              <span class="pane-accent-bar" style="background: #6c7382;"></span>
+              <span>原始动脉期 CT</span>
+            </div>
+          </div>
+          <div class="pane-canvas-wrap" data-pane="ct">
+            <canvas class="pane-canvas" id="canvas-ct"></canvas>
+          </div>
+        </section>
+
+        <section class="viewport-pane">
+          <div class="pane-header">
+            <div class="pane-title">
+              <span class="pane-accent-bar" style="background: var(--c-diff);"></span>
+              <span>iQQA 分割叠加</span>
+            </div>
+          </div>
+          <div class="pane-canvas-wrap" data-pane="iqqa">
+            <canvas class="pane-canvas" id="canvas-iqqa"></canvas>
+          </div>
+        </section>
+
+        <section class="viewport-pane">
+          <div class="pane-header">
+            <div class="pane-title">
+              <span class="pane-accent-bar" style="background: var(--c-loaded);"></span>
+              <span>MDMUnet + iQQA 融合分割 (基准)</span>
+            </div>
+          </div>
+          <div class="pane-canvas-wrap" data-pane="fused">
+            <canvas class="pane-canvas" id="canvas-fused"></canvas>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- 第三行：可滑动切片游标轨道 -->
+    <section class="slice-bar">
+      <button class="step-btn" id="btn-prev" disabled title="上一层 (← / ↓)">◀ -1</button>
+      <div class="slice-track disabled" id="slice-track" title="左右拖动胶囊实时切换切片，背景品红纹路为差异分布">
+        <canvas class="heatmap-canvas" id="heatmap-canvas"></canvas>
+        <div class="slice-capsule" id="slice-capsule">⇄ — mm</div>
+      </div>
+      <button class="step-btn" id="btn-next" disabled title="下一层 (→ / ↑)">+1 ▶</button>
+    </section>
+
+    <!-- 第四行：底部仪器控制台 -->
+    <footer class="bottom-bar">
+      <div class="bottom-left">
+        <label class="field-label">
+          <span>窗宽 (WW)</span>
+          <input type="number" class="num-input" id="input-ww" value="550" min="1" max="10000" step="10" />
+        </label>
+        <label class="field-label">
+          <span>窗高 (WL)</span>
+          <input type="number" class="num-input" id="input-wl" value="175" min="-2000" max="4000" step="10" />
+        </label>
+        <div class="preset-strip">
+          <button class="action-btn" id="btn-arterial" title="动脉期标准预设 (WW=550, WL=175)">动脉窗</button>
+          <button class="action-btn" id="btn-autowin" disabled title="按当前切片非空气像素分位数自动计算窗宽窗高">自动适窗</button>
+        </div>
+      </div>
+
+      <div class="bottom-center">
+        <span class="field-label">掩码透明度</span>
+        <input type="range" class="opacity-slider" id="input-opacity" min="0" max="100" value="55" />
+        <span class="opacity-value" id="lbl-opacity">55%</span>
+      </div>
+
+      <div class="bottom-right">
+        <button class="action-btn primary" id="btn-focus-roi" disabled title="自动放大并居中聚焦至分割区域 (也可双击画布切换)">聚焦分割区</button>
+        <button class="action-btn" id="btn-reset-view" disabled title="恢复 1.0x 全图视野 (也可双击画布切换)">重置全图</button>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    'use strict';
+
+    /* =========================================================================
+     * 1. 常量与固定标签定义（与需求文档 2.2 保持严格一致）
+     * ========================================================================= */
+    const LABEL_CONFIG = {
+      0: { name: '背景',   short: '0:背景',   rgb: null },
+      1: { name: '肾静脉', short: '1:肾静脉', rgb: [128, 174, 128] },  // #80ae80
+      2: { name: '肾脏',   short: '2:肾脏',   rgb: [241, 214, 145] },  // #f1d691
+      3: { name: '肾动脉', short: '3:肾动脉', rgb: [177, 122, 101] },  // #b17a65
+      4: { name: '病灶',   short: '4:病灶',   rgb: [111, 184, 210] },  // #6fb8d2
+    };
+    const DIFF_RGB = [236, 72, 153]; // #EC4899
+    const DEFAULT_WW = 550;
+    const DEFAULT_WL = 175;
+    const MIN_ZOOM = 1.0;
+    const MAX_ZOOM = 15.0;
+
+    /* =========================================================================
+     * 2. NIfTI-1 本地解压与解析模块（纯浏览器原生 DecompressionStream，完全离线）
+     * ========================================================================= */
+    const NiftiParser = (() => {
+      async function readMaybeGzippedFile(file) {
+        const headBuf = await file.slice(0, 2).arrayBuffer();
+        const head = new Uint8Array(headBuf);
+        const isGzip = head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b;
+
+        if (!isGzip) {
+          return await file.arrayBuffer();
+        }
+        if (typeof DecompressionStream === 'undefined') {
+          throw new Error('当前浏览器不支持原生 Gzip 解压（DecompressionStream），请升级至新版 Chrome / Edge / Firefox。');
+        }
+        const ds = new DecompressionStream('gzip');
+        const decompressedStream = file.stream().pipeThrough(ds);
+        return await new Response(decompressedStream).arrayBuffer();
+      }
+
+      function computeAffine(view, le, pixdim) {
+        const qformCode = view.getInt16(252, le);
+        const sformCode = view.getInt16(254, le);
+
+        if (sformCode > 0) {
+          const m = [
+            [view.getFloat32(280, le), view.getFloat32(284, le), view.getFloat32(288, le), view.getFloat32(292, le)],
+            [view.getFloat32(296, le), view.getFloat32(300, le), view.getFloat32(304, le), view.getFloat32(308, le)],
+            [view.getFloat32(312, le), view.getFloat32(316, le), view.getFloat32(320, le), view.getFloat32(324, le)],
+          ];
+          const norm0 = Math.hypot(m[0][0], m[1][0], m[2][0]);
+          const norm1 = Math.hypot(m[0][1], m[1][1], m[2][1]);
+          if (norm0 > 1e-6 && norm1 > 1e-6) {
+            return m;
+          }
+        }
+
+        if (qformCode > 0) {
+          const b = view.getFloat32(256, le);
+          const c = view.getFloat32(260, le);
+          const d = view.getFloat32(264, le);
+          const a = Math.sqrt(Math.max(0, 1 - (b * b + c * c + d * d)));
+          const qfac = pixdim[0] < 0 ? -1 : 1;
+          const dx = Math.abs(pixdim[1]) || 1;
+          const dy = Math.abs(pixdim[2]) || 1;
+          const dz = (Math.abs(pixdim[3]) || 1) * qfac;
+
+          const r00 = a * a + b * b - c * c - d * d;
+          const r01 = 2 * (b * c - a * d);
+          const r02 = 2 * (b * d + a * c);
+          const r10 = 2 * (b * c + a * d);
+          const r11 = a * a + c * c - b * b - d * d;
+          const r12 = 2 * (c * d - a * b);
+          const r20 = 2 * (b * d - a * c);
+          const r21 = 2 * (c * d + a * b);
+          const r22 = a * a + d * d - b * b - c * c;
+
+          const qx = view.getFloat32(268, le);
+          const qy = view.getFloat32(272, le);
+          const qz = view.getFloat32(276, le);
+
+          return [
+            [r00 * dx, r01 * dy, r02 * dz, qx],
+            [r10 * dx, r11 * dy, r12 * dz, qy],
+            [r20 * dx, r21 * dy, r22 * dz, qz],
+          ];
+        }
+
+        // Fallback: 简单 RAS 对角矩阵
+        const dx = Math.abs(pixdim[1]) || 1;
+        const dy = Math.abs(pixdim[2]) || 1;
+        const dz = Math.abs(pixdim[3]) || 1;
+        return [
+          [dx, 0, 0, 0],
+          [0, dy, 0, 0],
+          [0, 0, dz, 0],
+        ];
+      }
+
+      function extractTypedArray(buffer, byteOffset, count, datatype, le) {
+        const remaining = buffer.byteLength - byteOffset;
+        const view = new DataView(buffer, byteOffset);
+
+        const makeArray = (Ctor, bpe, getter) => {
+          if (remaining < count * bpe) {
+            throw new Error(`体数据长度不足（预期 ${count * bpe} 字节，实际 ${remaining} 字节），文件可能已损坏。`);
+          }
+          if (le && (byteOffset % bpe === 0)) {
+            return new Ctor(buffer, byteOffset, count);
+          }
+          const out = new Ctor(count);
+          for (let i = 0; i < count; i++) {
+            out[i] = getter.call(view, i * bpe, le);
+          }
+          return out;
+        };
+
+        switch (datatype) {
+          case 2:   return makeArray(Uint8Array,   1, view.getUint8);
+          case 256: return makeArray(Int8Array,    1, view.getInt8);
+          case 4:   return makeArray(Int16Array,   2, view.getInt16);
+          case 512: return makeArray(Uint16Array,  2, view.getUint16);
+          case 8:   return makeArray(Int32Array,   4, view.getInt32);
+          case 768: return makeArray(Uint32Array,  4, view.getUint32);
+          case 16:  return makeArray(Float32Array, 4, view.getFloat32);
+          case 64:  return makeArray(Float64Array, 8, view.getFloat64);
+          case 1024: { // INT64 -> Float64
+            if (remaining < count * 8) throw new Error('体数据长度不足（INT64）。');
+            const out = new Float64Array(count);
+            for (let i = 0; i < count; i++) out[i] = Number(view.getBigInt64(i * 8, le));
+            return out;
+          }
+          case 1280: { // UINT64 -> Float64
+            if (remaining < count * 8) throw new Error('体数据长度不足（UINT64）。');
+            const out = new Float64Array(count);
+            for (let i = 0; i < count; i++) out[i] = Number(view.getBigUint64(i * 8, le));
+            return out;
+          }
+          default:
+            throw new Error(`不支持的 NIfTI 数据类型编码: ${datatype}`);
+        }
+      }
+
+      async function parse(file, asMask = false) {
+        const buffer = await readMaybeGzippedFile(file);
+        if (buffer.byteLength < 348) {
+          throw new Error(`"${file.name}" 不是有效的 NIfTI-1 文件（头部长度不足 348 字节）。`);
+        }
+
+        const view = new DataView(buffer);
+        let le = true;
+        const hdrLE = view.getInt32(0, true);
+        const hdrBE = view.getInt32(0, false);
+
+        if (hdrLE === 348) {
+          le = true;
+        } else if (hdrBE === 348) {
+          le = false;
+        } else if (hdrLE === 540 || hdrBE === 540) {
+          throw new Error(`"${file.name}" 为 NIfTI-2 格式，当前仅支持标准 NIfTI-1 格式。`);
+        } else {
+          throw new Error(`"${file.name}" 不是有效的 NIfTI-1 文件（sizeof_hdr=${hdrLE}）。`);
+        }
+
+        const ndim = view.getInt16(40, le);
+        const nx = view.getInt16(42, le);
+        const ny = view.getInt16(44, le);
+        const nz = view.getInt16(46, le);
+        if (ndim < 3 || nx <= 0 || ny <= 0 || nz <= 0) {
+          throw new Error(`"${file.name}" 维度无效：dim=[${nx}, ${ny}, ${nz}]。`);
+        }
+
+        const datatype = view.getInt16(70, le);
+        const pixdim = [
+          view.getFloat32(76, le),
+          view.getFloat32(80, le),
+          view.getFloat32(84, le),
+          view.getFloat32(88, le),
+        ];
+
+        const rawVoxOffset = view.getFloat32(108, le);
+        const voxOffset = (Number.isFinite(rawVoxOffset) && rawVoxOffset >= 348)
+          ? Math.floor(rawVoxOffset)
+          : 352;
+
+        let slope = view.getFloat32(112, le);
+        let inter = view.getFloat32(116, le);
+        if (!Number.isFinite(slope) || slope === 0) {
+          slope = 1;
+          inter = 0;
+        }
+        if (!Number.isFinite(inter)) {
+          inter = 0;
+        }
+
+        const affine = computeAffine(view, le, pixdim);
+        const count = nx * ny * nz;
+        const rawData = extractTypedArray(buffer, voxOffset, count, datatype, le);
+
+        let data = rawData;
+        if (asMask) {
+          // 统一压缩为 Uint8Array 整型标签矩阵，大幅降低内存占用并加速差异比对
+          const needScale = slope !== 1 || inter !== 0;
+          if (!needScale && rawData instanceof Uint8Array) {
+            data = rawData;
+          } else {
+            const u8 = new Uint8Array(count);
+            if (needScale) {
+              for (let i = 0; i < count; i++) {
+                const v = Math.round(rawData[i] * slope + inter);
+                u8[i] = v > 0 && v < 256 ? v : 0;
+              }
+            } else {
+              for (let i = 0; i < count; i++) {
+                const v = Math.round(rawData[i]);
+                u8[i] = v > 0 && v < 256 ? v : 0;
+              }
+            }
+            data = u8;
+          }
+          slope = 1;
+          inter = 0;
+        }
+
+        return {
+          name: file.name,
+          nx, ny, nz,
+          pixdim: [Math.abs(pixdim[1]) || 1, Math.abs(pixdim[2]) || 1, Math.abs(pixdim[3]) || 1],
+          affine,
+          slope,
+          inter,
+          data,
+        };
+      }
+
+      return { parse };
+    })();
+
+    /* =========================================================================
+     * 3. 3D Slicer 轴位放射科方向映射模块
+     *    - 屏幕右 (+u) = 患者左 (-R)
+     *    - 屏幕下 (+v) = 患者后 (-A)
+     *    - 任意画布像素 (u, v) 可精确反算回原始体素坐标 (I, J)
+     * ========================================================================= */
+    const OrientationMapper = (() => {
+      function build(vol) {
+        const { nx, ny, nz, affine, pixdim } = vol;
+        // 列向量 c0 (沿 i), c1 (沿 j) 在 RAS 空间的分量
+        const c0R = affine[0][0], c0A = affine[1][0], c0S = affine[2][0];
+        const c1R = affine[0][1], c1A = affine[1][1], c1S = affine[2][1];
+        const n0 = Math.hypot(c0R, c0A, c0S) || 1;
+        const n1 = Math.hypot(c1R, c1A, c1S) || 1;
+
+        const u0R = c0R / n0, u0A = c0A / n0;
+        const u1R = c1R / n1, u1A = c1A / n1;
+
+        // 判断 i/j 轴是否转置（正常情况 i 对应 R/L，j 对应 A/P）
+        const directScore = Math.abs(u0R) + Math.abs(u1A);
+        const swapScore = Math.abs(u0A) + Math.abs(u1R);
+        const swapXY = swapScore > directScore;
+
+        let imgW, imgH, spacingU, spacingV, flipU, flipV;
+        if (!swapXY) {
+          imgW = nx;
+          imgH = ny;
+          spacingU = pixdim[0];
+          spacingV = pixdim[1];
+          // +u 指向 -R => 若 u0R > 0 则需翻转 u
+          flipU = u0R > 0;
+          // +v 指向 -A => 若 u1A > 0 则需翻转 v
+          flipV = u1A > 0;
+        } else {
+          imgW = ny;
+          imgH = nx;
+          spacingU = pixdim[1];
+          spacingV = pixdim[0];
+          // u 对应 j 轴 (+u -> -R)
+          flipU = u1R > 0;
+          // v 对应 i 轴 (+v -> -A)
+          flipV = u0A > 0;
+        }
+
+        // 预计算每个屏幕坐标 (u, v) 到单层内体素偏移 (i + j * nx) 的查找表
+        // 避免逐像素渲染时重复做分支判断，大幅提升切层和调窗帧率
+        const sliceLUT = new Int32Array(imgW * imgH);
+        const uToI = new Int32Array(imgW * imgH);
+        const vToJ = new Int32Array(imgW * imgH);
+
+        for (let v = 0; v < imgH; v++) {
+          for (let u = 0; u < imgW; u++) {
+            let i, j;
+            if (!swapXY) {
+              i = flipU ? (nx - 1 - u) : u;
+              j = flipV ? (ny - 1 - v) : v;
+            } else {
+              j = flipU ? (ny - 1 - u) : u;
+              i = flipV ? (nx - 1 - v) : v;
+            }
+            const idx = v * imgW + u;
+            sliceLUT[idx] = i + j * nx;
+            uToI[idx] = i;
+            vToJ[idx] = j;
+          }
+        }
+
+        // 体素实际显示长宽比（相对于较短边归一化，保证真实解剖比例）
+        const minSp = Math.min(spacingU, spacingV) || 1;
+        const aspectX = spacingU / minSp;
+        const aspectY = spacingV / minSp;
+
+        return {
+          nx, ny, nz,
+          imgW, imgH,
+          spacingU, spacingV,
+          aspectX, aspectY,
+          dispW: imgW * aspectX,
+          dispH: imgH * aspectY,
+          swapXY, flipU, flipV,
+          sliceLUT,
+          uvToVoxelIJ(u, v) {
+            const idx = v * imgW + u;
+            return [uToI[idx], vToJ[idx]];
+          },
+          ijToUV(i, j) {
+            let u, v;
+            if (!swapXY) {
+              u = flipU ? (nx - 1 - i) : i;
+              v = flipV ? (ny - 1 - j) : j;
+            } else {
+              u = flipU ? (ny - 1 - j) : j;
+              v = flipV ? (nx - 1 - i) : i;
+            }
+            return [u, v];
+          },
+        };
+      }
+
+      return { build };
+    })();
+
+    /* =========================================================================
+     * 3.5 物理空间仿射对齐与重采样模块（对齐 3D Slicer：支持不同维度/裁剪体数据精确配准）
+     * ========================================================================= */
+    const SpatialAligner = (() => {
+      function invertAffine(m) {
+        const a00 = m[0][0], a01 = m[0][1], a02 = m[0][2], tx = m[0][3];
+        const a10 = m[1][0], a11 = m[1][1], a12 = m[1][2], ty = m[1][3];
+        const a20 = m[2][0], a21 = m[2][1], a22 = m[2][2], tz = m[2][3];
+
+        const c00 = a11 * a22 - a12 * a21;
+        const c01 = -(a10 * a22 - a12 * a20);
+        const c02 = a10 * a21 - a11 * a20;
+        const c10 = -(a01 * a22 - a02 * a21);
+        const c11 = a00 * a22 - a02 * a20;
+        const c12 = -(a00 * a21 - a01 * a20);
+        const c20 = a01 * a12 - a02 * a11;
+        const c21 = -(a00 * a12 - a02 * a10);
+        const c22 = a00 * a11 - a01 * a10;
+
+        const det = a00 * c00 + a01 * c01 + a02 * c02;
+        if (Math.abs(det) < 1e-12) return null;
+        const invDet = 1 / det;
+
+        const i00 = c00 * invDet, i01 = c10 * invDet, i02 = c20 * invDet;
+        const i10 = c01 * invDet, i11 = c11 * invDet, i12 = c21 * invDet;
+        const i20 = c02 * invDet, i21 = c12 * invDet, i22 = c22 * invDet;
+
+        return [
+          [i00, i01, i02, -(i00 * tx + i01 * ty + i02 * tz)],
+          [i10, i11, i12, -(i10 * tx + i11 * ty + i12 * tz)],
+          [i20, i21, i22, -(i20 * tx + i21 * ty + i22 * tz)],
+        ];
+      }
+
+      function mulAffine(a, b) {
+        const out = [
+          [0, 0, 0, 0],
+          [0, 0, 0, 0],
+          [0, 0, 0, 0],
+        ];
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 3; c++) {
+            out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
+          }
+          out[r][3] = a[r][0] * b[0][3] + a[r][1] * b[1][3] + a[r][2] * b[2][3] + a[r][3];
+        }
+        return out;
+      }
+
+      function sameGrid(srcVol, refVol) {
+        if (srcVol.nx !== refVol.nx || srcVol.ny !== refVol.ny || srcVol.nz !== refVol.nz) return false;
+        const a = srcVol.affine, b = refVol.affine;
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 4; c++) {
+            if (Math.abs(a[r][c] - b[r][c]) > 1e-3) return false;
+          }
+        }
+        return true;
+      }
+
+      /* 将源分割体数据按物理 RAS 空间对齐重采样至参考体数据网格 */
+      function alignMaskToRef(srcVol, refVol) {
+        if (!srcVol || !refVol) return null;
+        if (sameGrid(srcVol, refVol)) {
+          return srcVol.data; // 完全同网格：零拷贝直用
+        }
+
+        const invSrc = invertAffine(srcVol.affine);
+        if (!invSrc) return null;
+
+        // T = M_src^-1 * M_ref：参考体素 (i, j, k) -> 源体素 (si, sj, sk)
+        const T = mulAffine(invSrc, refVol.affine);
+        const { nx: rNx, ny: rNy, nz: rNz } = refVol;
+        const { nx: sNx, ny: sNy, nz: sNz, data: sData } = srcVol;
+
+        // 快速路径：同体素间距、同方向的纯平移裁剪/全图对齐（如 123×138×76 CT 对应 512×512×177 融合分割）
+        const eps = 1e-3;
+        const isPureTranslation =
+          Math.abs(T[0][0] - 1) < eps && Math.abs(T[0][1]) < eps && Math.abs(T[0][2]) < eps &&
+          Math.abs(T[1][0]) < eps && Math.abs(T[1][1] - 1) < eps && Math.abs(T[1][2]) < eps &&
+          Math.abs(T[2][0]) < eps && Math.abs(T[2][1]) < eps && Math.abs(T[2][2] - 1) < eps;
+
+        if (isPureTranslation) {
+          const offI = Math.round(T[0][3]);
+          const offJ = Math.round(T[1][3]);
+          const offK = Math.round(T[2][3]);
+
+          const iStart = Math.max(0, -offI);
+          const iEnd = Math.min(rNx, sNx - offI);
+          const jStart = Math.max(0, -offJ);
+          const jEnd = Math.min(rNy, sNy - offJ);
+          const kStart = Math.max(0, -offK);
+          const kEnd = Math.min(rNz, sNz - offK);
+
+          if (iStart >= iEnd || jStart >= jEnd || kStart >= kEnd) {
+            return null; // 物理空间无交集（例如刚切换新病例 CT，旧分割尚未更换）
+          }
+
+          const out = new Uint8Array(rNx * rNy * rNz);
+          const rSlice = rNx * rNy;
+          const sSlice = sNx * sNy;
+          for (let k = kStart; k < kEnd; k++) {
+            const sk = k + offK;
+            const rKOff = k * rSlice;
+            const sKOff = sk * sSlice;
+            for (let j = jStart; j < jEnd; j++) {
+              const sj = j + offJ;
+              const rStart = rKOff + j * rNx + iStart;
+              const sStart = sKOff + sj * sNx + (iStart + offI);
+              const sEnd = sStart + (iEnd - iStart);
+              out.set(sData.subarray(sStart, sEnd), rStart);
+            }
+          }
+          return out;
+        }
+
+        // 通用路径：任意仿射变换（支持不同间距、层厚、翻转/旋转）物理空间最近邻重采样
+        const out = new Uint8Array(rNx * rNy * rNz);
+        const t00 = T[0][0], t01 = T[0][1], t02 = T[0][2], t03 = T[0][3];
+        const t10 = T[1][0], t11 = T[1][1], t12 = T[1][2], t13 = T[1][3];
+        const t20 = T[2][0], t21 = T[2][1], t22 = T[2][2], t23 = T[2][3];
+        const rSlice = rNx * rNy;
+        const sSlice = sNx * sNy;
+        let overlapCount = 0;
+
+        for (let k = 0; k < rNz; k++) {
+          const rKOff = k * rSlice;
+          const kx = t02 * k + t03;
+          const ky = t12 * k + t13;
+          const kz = t22 * k + t23;
+          for (let j = 0; j < rNy; j++) {
+            const rRow = rKOff + j * rNx;
+            const jx = t01 * j + kx;
+            const jy = t11 * j + ky;
+            const jz = t21 * j + kz;
+            for (let i = 0; i < rNx; i++) {
+              const si = Math.round(t00 * i + jx);
+              if (si < 0 || si >= sNx) continue;
+              const sj = Math.round(t10 * i + jy);
+              if (sj < 0 || sj >= sNy) continue;
+              const sk = Math.round(t20 * i + jz);
+              if (sk < 0 || sk >= sNz) continue;
+              overlapCount++;
+              out[rRow + i] = sData[sk * sSlice + sj * sNx + si];
+            }
+          }
+        }
+        return overlapCount > 0 ? out : null;
+      }
+
+      return { alignMaskToRef };
+    })();
+
+    /* =========================================================================
+     * 4. 应用核心状态与差分计算引擎
+     * ========================================================================= */
+    const state = {
+      volumes: {
+        ct: null,
+        iqqa: null,
+        fused: null,
+      },
+      refVol: null,         // 当前显示基准体数据（优先为原始 CT）
+      alignedMasks: {       // 对齐至 refVol 物理网格后的分割掩码 Uint8Array
+        iqqa: null,
+        fused: null,
+      },
+      dims: null,           // { nx, ny, nz }（对应 refVol）
+      orient: null,         // OrientationMapper 输出
+      sliceIdx: 0,          // 0 .. nz-1（UI 显示索引）
+      invertZ: false,
+
+      ww: DEFAULT_WW,
+      wl: DEFAULT_WL,
+      opacity: 0.55,        // 0..1
+      showDiff: true,
+      hideMasksTemp: false, // 长按 Space 瞬间隐藏掩码
+      enabledLabels: [false, true, true, true, true],
+
+      // 视口共享变换（以归一化画布拟合框为基准）
+      zoom: 1.0,
+      panX: 0,              // 屏幕 CSS 像素偏移（相对于居中位置）
+      panY: 0,
+      isFocusedROI: false,
+      roiBounds: null,      // { minU, maxU, minV, maxV, minZ, maxZ }
+
+      // 悬停同步十字准星（图像空间浮点坐标 u, v；null 表示鼠标在画布外）
+      hoverUV: null,
+
+      // 逐层差异计数（按物理 k 索引存储，长度 nz）
+      diffCounts: null,
+      maxDiffCount: 0,
+      hasAutoJumpedOnDiff: false,
+    };
+
+    const offscreen = {
+      ct:    { canvas: document.createElement('canvas'), ctx: null, imgData: null },
+      iqqa:  { canvas: document.createElement('canvas'), ctx: null, imgData: null },
+      fused: { canvas: document.createElement('canvas'), ctx: null, imgData: null },
+    };
+
+    function getPhysicalK(sliceIdx = state.sliceIdx) {
+      if (!state.dims) return 0;
+      return state.invertZ ? (state.dims.nz - 1 - sliceIdx) : sliceIdx;
+    }
+
+    function physicalKToSliceIdx(k) {
+      if (!state.dims) return 0;
+      return state.invertZ ? (state.dims.nz - 1 - k) : k;
+    }
+
+    function getPhysicalZmmByK(k) {
+      if (!state.refVol || !state.dims) return null;
+      const { nx, ny, affine } = state.refVol;
+      const ic = (nx - 1) * 0.5;
+      const jc = (ny - 1) * 0.5;
+      return affine[2][0] * ic + affine[2][1] * jc + affine[2][2] * k + affine[2][3];
+    }
+
+    function getPhysicalZmm(sliceIdx = state.sliceIdx) {
+      if (!state.refVol || !state.dims) return null;
+      return getPhysicalZmmByK(getPhysicalK(sliceIdx));
+    }
+
+    function initOffscreenBuffers(imgW, imgH) {
+      for (const key of ['ct', 'iqqa', 'fused']) {
+        const buf = offscreen[key];
+        buf.canvas.width = imgW;
+        buf.canvas.height = imgH;
+        buf.ctx = buf.canvas.getContext('2d', { alpha: false });
+        buf.imgData = buf.ctx.createImageData(imgW, imgH);
+      }
+    }
+
+    /* 计算当前已勾选类别下的逐层差异统计（用于底部切片轨道差异热力底纹） */
+    function recomputeDiffHeatmap() {
+      const qData = state.alignedMasks.iqqa;
+      const fData = state.alignedMasks.fused;
+      if (!qData || !fData || !state.dims) {
+        state.diffCounts = null;
+        state.maxDiffCount = 0;
+        drawHeatmap();
+        return;
+      }
+
+      const { nx, ny, nz } = state.dims;
+      const sliceSize = nx * ny;
+      const en = state.enabledLabels;
+
+      const counts = new Uint32Array(nz);
+      let maxC = 0;
+
+      for (let k = 0; k < nz; k++) {
+        const base = k * sliceSize;
+        const end = base + sliceSize;
+        let diff = 0;
+        for (let p = base; p < end; p++) {
+          const q = qData[p];
+          const f = fData[p];
+          if (q !== f) {
+            if ((q >= 1 && q <= 4 && en[q]) || (f >= 1 && f <= 4 && en[f])) {
+              diff++;
+            }
+          }
+        }
+        counts[k] = diff;
+        if (diff > maxC) maxC = diff;
+      }
+
+      state.diffCounts = counts;
+      state.maxDiffCount = maxC;
+      drawHeatmap();
+    }
+
+    /* 计算非零分割体素的最小包围盒（用于 Auto-ROI 聚焦） */
+    function computeSegmentationROI(useEnabledFilter = false) {
+      const qData = state.alignedMasks.iqqa;
+      const fData = state.alignedMasks.fused;
+      if ((!qData && !fData) || !state.dims || !state.orient) return null;
+
+      const { nx, ny, nz } = state.dims;
+      const sliceSize = nx * ny;
+      const en = state.enabledLabels;
+
+      let minI = nx, maxI = -1;
+      let minJ = ny, maxJ = -1;
+      let minK = nz, maxK = -1;
+
+      for (let k = 0; k < nz; k++) {
+        const kOff = k * sliceSize;
+        let sliceHas = false;
+        for (let j = 0; j < ny; j++) {
+          const rowOff = kOff + j * nx;
+          for (let i = 0; i < nx; i++) {
+            const p = rowOff + i;
+            const q = qData ? qData[p] : 0;
+            const f = fData ? fData[p] : 0;
+            let hit = false;
+            if (useEnabledFilter) {
+              hit = (q >= 1 && q <= 4 && en[q]) || (f >= 1 && f <= 4 && en[f]);
+            } else {
+              hit = (q >= 1 && q <= 4) || (f >= 1 && f <= 4);
+            }
+            if (hit) {
+              if (i < minI) minI = i;
+              if (i > maxI) maxI = i;
+              if (j < minJ) minJ = j;
+              if (j > maxJ) maxJ = j;
+              sliceHas = true;
+            }
+          }
+        }
+        if (sliceHas) {
+          if (k < minK) minK = k;
+          if (k > maxK) maxK = k;
+        }
+      }
+
+      if (maxI < minI || maxJ < minJ || maxK < minK) return null;
+
+      // 将原始 (I, J) 包围盒映射至屏幕图像空间 (u, v)
+      const [u1, v1] = state.orient.ijToUV(minI, minJ);
+      const [u2, v2] = state.orient.ijToUV(maxI, maxJ);
+      return {
+        minU: Math.min(u1, u2),
+        maxU: Math.max(u1, u2),
+        minV: Math.min(v1, v2),
+        maxV: Math.max(v1, v2),
+        minK,
+        maxK,
+      };
+    }
+
+    /* 重建当前切片的三张离屏像素缓存（低延迟单次遍历） */
+    function rebuildOffscreenSlices() {
+      if (!state.dims || !state.orient) return;
+
+      const { nx, ny } = state.dims;
+      const { imgW, imgH, sliceLUT } = state.orient;
+      const k = getPhysicalK();
+      const sliceOffset = k * nx * ny;
+      const totalPx = imgW * imgH;
+
+      const ctVol = state.volumes.ct;
+      const ctData = ctVol ? ctVol.data : null;
+      const ctSlope = ctVol ? ctVol.slope : 1;
+      const ctInter = ctVol ? ctVol.inter : 0;
+      const qData = state.alignedMasks.iqqa;
+      const fData = state.alignedMasks.fused;
+
+      const ww = Math.max(1, state.ww);
+      const winMin = state.wl - ww * 0.5;
+      const invWW = 255 / ww;
+
+      const alpha = state.opacity;
+      const invAlpha = 1 - alpha;
+      const showDiff = state.showDiff && Boolean(qData && fData);
+      const en = state.enabledLabels;
+
+      const dstCT = offscreen.ct.imgData.data;
+      const dstQ = offscreen.iqqa.imgData.data;
+      const dstF = offscreen.fused.imgData.data;
+
+      const dR = DIFF_RGB[0], dG = DIFF_RGB[1], dB = DIFF_RGB[2];
+
+      for (let idx = 0; idx < totalPx; idx++) {
+        const voxIdx = sliceOffset + sliceLUT[idx];
+        const o = idx * 4;
+
+        // 1. 原始 CT 灰度值（未加载 CT 时以深灰背景衬托掩码）
+        let g = 18;
+        if (ctData) {
+          const hu = ctData[voxIdx] * ctSlope + ctInter;
+          let scaled = (hu - winMin) * invWW;
+          if (scaled <= 0) g = 0;
+          else if (scaled >= 255) g = 255;
+          else g = scaled | 0;
+        }
+
+        // 左框：纯净原始 CT
+        dstCT[o] = g;
+        dstCT[o + 1] = g;
+        dstCT[o + 2] = g;
+        dstCT[o + 3] = 255;
+
+        const q = qData ? qData[voxIdx] : 0;
+        const f = fData ? fData[voxIdx] : 0;
+        const qValid = q >= 1 && q <= 4 && en[q];
+        const fValid = f >= 1 && f <= 4 && en[f];
+
+        // 中框：iQQA 分割叠加 + 差异高亮（以融合版为基准，仅在中框高亮洋红色）
+        let qr = g, qg = g, qb = g;
+        if (alpha > 0) {
+          if (showDiff && q !== f && (qValid || fValid)) {
+            qr = (g * invAlpha + dR * alpha) | 0;
+            qg = (g * invAlpha + dG * alpha) | 0;
+            qb = (g * invAlpha + dB * alpha) | 0;
+          } else if (qValid) {
+            const c = LABEL_CONFIG[q].rgb;
+            qr = (g * invAlpha + c[0] * alpha) | 0;
+            qg = (g * invAlpha + c[1] * alpha) | 0;
+            qb = (g * invAlpha + c[2] * alpha) | 0;
+          }
+        }
+        dstQ[o] = qr;
+        dstQ[o + 1] = qg;
+        dstQ[o + 2] = qb;
+        dstQ[o + 3] = 255;
+
+        // 右框：MDMUnet + iQQA 融合分割（纯净基准，不叠加差异高亮）
+        let fr = g, fg = g, fb = g;
+        if (alpha > 0 && fValid) {
+          const c = LABEL_CONFIG[f].rgb;
+          fr = (g * invAlpha + c[0] * alpha) | 0;
+          fg = (g * invAlpha + c[1] * alpha) | 0;
+          fb = (g * invAlpha + c[2] * alpha) | 0;
+        }
+        dstF[o] = fr;
+        dstF[o + 1] = fg;
+        dstF[o + 2] = fb;
+        dstF[o + 3] = 255;
+      }
+
+      offscreen.ct.ctx.putImageData(offscreen.ct.imgData, 0, 0);
+      offscreen.iqqa.ctx.putImageData(offscreen.iqqa.imgData, 0, 0);
+      offscreen.fused.ctx.putImageData(offscreen.fused.imgData, 0, 0);
+    }
+
+    /* =========================================================================
+     * 5. 三联同步视口渲染器（无级锐利缩放 / 平移 / Auto-ROI / 同步十字准星）
+     * ========================================================================= */
+    const panes = {
+      ct:    { canvas: document.getElementById('canvas-ct'),    wrap: null, ctx: null },
+      iqqa:  { canvas: document.getElementById('canvas-iqqa'),  wrap: null, ctx: null },
+      fused: { canvas: document.getElementById('canvas-fused'), wrap: null, ctx: null },
+    };
+
+    for (const key of ['ct', 'iqqa', 'fused']) {
+      panes[key].wrap = panes[key].canvas.parentElement;
+      panes[key].ctx = panes[key].canvas.getContext('2d', { alpha: false });
+    }
+
+    function getViewportRect(paneKey = 'ct') {
+      const wrap = panes[paneKey].wrap;
+      const cw = wrap.clientWidth;
+      const ch = wrap.clientHeight;
+      if (!state.orient || cw <= 0 || ch <= 0) {
+        return { cw, ch, baseScale: 1, drawW: 0, drawH: 0, drawX: 0, drawY: 0 };
+      }
+      const { dispW, dispH } = state.orient;
+      const baseScale = Math.min(cw / dispW, ch / dispH);
+      const scale = baseScale * state.zoom;
+      const drawW = dispW * scale;
+      const drawH = dispH * scale;
+      // panX/panY 按 baseScale 归一化存储：侧边栏展开/收起导致视口缩小时，三个视图等比缩放且 ROI 中心不偏移
+      const drawX = (cw - drawW) * 0.5 + state.panX * baseScale;
+      const drawY = (ch - drawH) * 0.5 + state.panY * baseScale;
+      return { cw, ch, baseScale, scale, drawW, drawH, drawX, drawY };
+    }
+
+    function screenToImageUV(clientX, clientY, paneKey) {
+      if (!state.orient) return null;
+      const rect = panes[paneKey].canvas.getBoundingClientRect();
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+      const vp = getViewportRect(paneKey);
+      if (vp.drawW <= 0 || vp.drawH <= 0) return null;
+
+      const u = ((sx - vp.drawX) / vp.drawW) * state.orient.imgW;
+      const v = ((sy - vp.drawY) / vp.drawH) * state.orient.imgH;
+      return { u, v, sx, sy };
+    }
+
+    function renderAllViewports() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      for (const key of ['ct', 'iqqa', 'fused']) {
+        const pane = panes[key];
+        const cw = pane.wrap.clientWidth;
+        const ch = pane.wrap.clientHeight;
+        if (cw <= 0 || ch <= 0) continue;
+
+        const targetW = Math.round(cw * dpr);
+        const targetH = Math.round(ch * dpr);
+        if (pane.canvas.width !== targetW || pane.canvas.height !== targetH) {
+          pane.canvas.width = targetW;
+          pane.canvas.height = targetH;
+        }
+
+        const ctx = pane.ctx;
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = '#020304';
+        ctx.fillRect(0, 0, cw, ch);
+
+        if (!state.orient) {
+          // 空态极简提示
+          ctx.fillStyle = '#6b7280';
+          ctx.font = '13px "Inter", "PingFang SC", "Microsoft YaHei", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const hint = key === 'ct'
+            ? '请在顶部选择原始 CT (.nii.gz)'
+            : key === 'iqqa'
+              ? '等待加载 iQQA 分割 (.nii.gz)'
+              : '等待加载融合版分割 (.nii.gz)';
+          ctx.fillText(hint, cw * 0.5, ch * 0.5);
+          ctx.restore();
+          continue;
+        }
+
+        const vp = getViewportRect(key);
+        // 关键：关闭平滑插值，保证放大至 15x 时像素边界依然清晰锐利
+        ctx.imageSmoothingEnabled = false;
+
+        // 按住 Space 时三框统一瞬时展示纯净 CT 离屏画布
+        const srcCanvas = state.hideMasksTemp ? offscreen.ct.canvas : offscreen[key].canvas;
+        ctx.drawImage(srcCanvas, vp.drawX, vp.drawY, vp.drawW, vp.drawH);
+
+        // 同步十字准星绘制
+        if (state.hoverUV) {
+          const { u, v } = state.hoverUV;
+          const cx = vp.drawX + ((Math.floor(u) + 0.5) / state.orient.imgW) * vp.drawW;
+          const cy = vp.drawY + ((Math.floor(v) + 0.5) / state.orient.imgH) * vp.drawH;
+
+          ctx.strokeStyle = 'rgba(79, 209, 197, 0.65)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          // 留出中心小缺口，避免遮挡正在观察的细小血管像素
+          const gap = 6;
+          ctx.moveTo(0, cy + 0.5);
+          ctx.lineTo(cx - gap, cy + 0.5);
+          ctx.moveTo(cx + gap, cy + 0.5);
+          ctx.lineTo(cw, cy + 0.5);
+          ctx.moveTo(cx + 0.5, 0);
+          ctx.lineTo(cx + 0.5, cy - gap);
+          ctx.moveTo(cx + 0.5, cy + gap);
+          ctx.lineTo(cx + 0.5, ch);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+    }
+
+    /* 聚焦分割区（Auto-ROI） */
+    function focusOnROI(useEnabledFallback = true) {
+      if (!state.orient) return;
+      let roi = useEnabledFallback ? computeSegmentationROI(true) : null;
+      if (!roi) roi = state.roiBounds || computeSegmentationROI(false);
+      if (!roi) {
+        resetView();
+        return;
+      }
+
+      const { imgW, imgH, aspectX, aspectY, dispW, dispH } = state.orient;
+      const spanU = Math.max(16, roi.maxU - roi.minU + 1);
+      const spanV = Math.max(16, roi.maxV - roi.minV + 1);
+      const padU = Math.max(12, spanU * 0.14);
+      const padV = Math.max(12, spanV * 0.14);
+
+      const boxMinU = Math.max(0, roi.minU - padU);
+      const boxMaxU = Math.min(imgW, roi.maxU + 1 + padU);
+      const boxMinV = Math.max(0, roi.minV - padV);
+      const boxMaxV = Math.min(imgH, roi.maxV + 1 + padV);
+
+      const boxDispW = (boxMaxU - boxMinU) * aspectX;
+      const boxDispH = (boxMaxV - boxMinV) * aspectY;
+
+      const wrap = panes.ct.wrap;
+      const cw = wrap.clientWidth || 400;
+      const ch = wrap.clientHeight || 400;
+      const baseScale = Math.min(cw / dispW, ch / dispH);
+
+      const targetScale = Math.min(cw / boxDispW, ch / boxDispH);
+      const targetZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, targetScale / baseScale));
+
+      const centerU = (boxMinU + boxMaxU) * 0.5;
+      const centerV = (boxMinV + boxMaxV) * 0.5;
+
+      // 让 ROI 中心与视口中心重合（与容器尺寸无关的归一化平移坐标）
+      const offsetDispX = (centerU - imgW * 0.5) * aspectX;
+      const offsetDispY = (centerV - imgH * 0.5) * aspectY;
+
+      state.zoom = targetZoom;
+      state.panX = -offsetDispX * targetZoom;
+      state.panY = -offsetDispY * targetZoom;
+      state.isFocusedROI = true;
+      renderAllViewports();
+      AppEvents.emit('viewChanged', { zoom: state.zoom, isFocusedROI: true });
+    }
+
+    function resetView() {
+      state.zoom = 1.0;
+      state.panX = 0;
+      state.panY = 0;
+      state.isFocusedROI = false;
+      renderAllViewports();
+      AppEvents.emit('viewChanged', { zoom: state.zoom, isFocusedROI: false });
+    }
+
+    /* =========================================================================
+     * 6. 顶部体素探针与差异热力条、切片胶囊控制器
+     * ========================================================================= */
+    const dom = {
+      btnCt: document.getElementById('btn-ct'),
+      btnIqqa: document.getElementById('btn-iqqa'),
+      btnFused: document.getElementById('btn-fused'),
+      lblCt: document.getElementById('lbl-ct'),
+      lblIqqa: document.getElementById('lbl-iqqa'),
+      lblFused: document.getElementById('lbl-fused'),
+      inputCt: document.getElementById('input-ct'),
+      inputIqqa: document.getElementById('input-iqqa'),
+      inputFused: document.getElementById('input-fused'),
+
+      chkDiff: document.getElementById('chk-diff'),
+      chipDiff: document.getElementById('chip-diff'),
+      chkInvertZ: document.getElementById('chk-invert-z'),
+      chipInvertZ: document.getElementById('chip-invert-z'),
+
+      probeXY: document.getElementById('probe-xy'),
+      probeHU: document.getElementById('probe-hu'),
+      probeIQQA: document.getElementById('probe-iqqa'),
+      probeFused: document.getElementById('probe-fused'),
+
+      errorBanner: document.getElementById('error-banner'),
+      errorText: document.getElementById('error-text'),
+      errorClose: document.getElementById('error-close'),
+
+      btnPrev: document.getElementById('btn-prev'),
+      btnNext: document.getElementById('btn-next'),
+      sliceTrack: document.getElementById('slice-track'),
+      sliceCapsule: document.getElementById('slice-capsule'),
+      heatmapCanvas: document.getElementById('heatmap-canvas'),
+
+      inputWW: document.getElementById('input-ww'),
+      inputWL: document.getElementById('input-wl'),
+      btnArterial: document.getElementById('btn-arterial'),
+      btnAutowin: document.getElementById('btn-autowin'),
+      inputOpacity: document.getElementById('input-opacity'),
+      lblOpacity: document.getElementById('lbl-opacity'),
+      btnFocusRoi: document.getElementById('btn-focus-roi'),
+      btnResetView: document.getElementById('btn-reset-view'),
+    };
+
+    let errorTimer = null;
+    function showError(msg) {
+      dom.errorText.textContent = msg;
+      dom.errorBanner.classList.add('visible');
+      if (errorTimer) clearTimeout(errorTimer);
+      errorTimer = setTimeout(() => hideError(), 7000);
+    }
+
+    function hideError() {
+      dom.errorBanner.classList.remove('visible');
+      if (errorTimer) {
+        clearTimeout(errorTimer);
+        errorTimer = null;
+      }
+    }
+
+    function formatLabelText(val) {
+      if (val === null || val === undefined) return '--';
+      if (LABEL_CONFIG[val]) return LABEL_CONFIG[val].short;
+      return `${val}:未知`;
+    }
+
+    function updateProbeReadout() {
+      if (!state.hoverUV || !state.orient || !state.dims) {
+        dom.probeXY.textContent = '(--, --)';
+        dom.probeHU.textContent = '-- HU';
+        dom.probeIQQA.textContent = 'iQQA: --';
+        dom.probeIQQA.className = '';
+        dom.probeFused.textContent = '融合: --';
+        return;
+      }
+
+      const u = Math.floor(state.hoverUV.u);
+      const v = Math.floor(state.hoverUV.v);
+      const { imgW, imgH } = state.orient;
+
+      if (u < 0 || u >= imgW || v < 0 || v >= imgH) {
+        dom.probeXY.textContent = '(--, --)';
+        dom.probeHU.textContent = '-- HU';
+        dom.probeIQQA.textContent = 'iQQA: --';
+        dom.probeIQQA.className = '';
+        dom.probeFused.textContent = '融合: --';
+        return;
+      }
+
+      const [voxI, voxJ] = state.orient.uvToVoxelIJ(u, v);
+      const k = getPhysicalK();
+      const voxIdx = k * state.dims.nx * state.dims.ny + voxJ * state.dims.nx + voxI;
+
+      dom.probeXY.textContent = `(${voxI}, ${voxJ})`;
+
+      if (state.volumes.ct) {
+        const hu = Math.round(state.volumes.ct.data[voxIdx] * state.volumes.ct.slope + state.volumes.ct.inter);
+        dom.probeHU.textContent = `${hu} HU`;
+      } else {
+        dom.probeHU.textContent = '-- HU';
+      }
+
+      const q = state.alignedMasks.iqqa ? state.alignedMasks.iqqa[voxIdx] : null;
+      const f = state.alignedMasks.fused ? state.alignedMasks.fused[voxIdx] : null;
+
+      dom.probeIQQA.textContent = `iQQA: ${formatLabelText(q)}`;
+      dom.probeFused.textContent = `融合: ${formatLabelText(f)}`;
+
+      const isDiff = q !== null && f !== null && q !== f &&
+        ((q >= 1 && q <= 4 && state.enabledLabels[q]) || (f >= 1 && f <= 4 && state.enabledLabels[f]));
+      dom.probeIQQA.className = isDiff ? 'probe-diff-tag' : '';
+    }
+
+    /* 绘制底部轨道差异热力底纹 */
+    function drawHeatmap() {
+      const canvas = dom.heatmapCanvas;
+      const track = dom.sliceTrack;
+      const w = track.clientWidth;
+      const h = track.clientHeight;
+      if (w <= 0 || h <= 0) return;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      if (!state.diffCounts || !state.dims || state.maxDiffCount <= 0) return;
+
+      const nz = state.dims.nz;
+      const counts = state.diffCounts;
+      const maxC = state.maxDiffCount;
+
+      // 按屏幕像素列聚合，避免切片数 > 像素宽时丢峰
+      const cols = Math.max(1, Math.floor(w));
+      for (let x = 0; x < cols; x++) {
+        const sStart = Math.floor((x / cols) * nz);
+        const sEnd = Math.max(sStart + 1, Math.floor(((x + 1) / cols) * nz));
+        let peak = 0;
+        for (let s = sStart; s < sEnd && s < nz; s++) {
+          const k = state.invertZ ? (nz - 1 - s) : s;
+          if (counts[k] > peak) peak = counts[k];
+        }
+        if (peak <= 0) continue;
+
+        // 平方根压缩：让细小血管分支的少量差异在热力条中也能清晰可见
+        const norm = Math.sqrt(peak / maxC);
+        const alpha = 0.16 + norm * 0.62;
+        const barH = Math.max(4, norm * h);
+        ctx.fillStyle = `rgba(236, 72, 153, ${alpha.toFixed(3)})`;
+        ctx.fillRect(x, h - barH, 1.5, barH);
+      }
+    }
+
+    function updateSliceCapsuleUI() {
+      const track = dom.sliceTrack;
+      const capsule = dom.sliceCapsule;
+
+      if (!state.dims) {
+        track.classList.add('disabled');
+        capsule.textContent = '⇄ — mm';
+        capsule.style.left = '50%';
+        dom.btnPrev.disabled = true;
+        dom.btnNext.disabled = true;
+        return;
+      }
+
+      const maxIdx = state.dims.nz - 1;
+      track.classList.remove('disabled');
+      const zMm = getPhysicalZmm();
+      capsule.textContent = zMm !== null ? `⇄ ${zMm.toFixed(2)} mm` : '⇄ — mm';
+
+      const trackW = track.clientWidth;
+      const capW = capsule.offsetWidth || 128;
+      const pad = 3;
+      const usable = Math.max(0, trackW - capW - pad * 2);
+      const ratio = maxIdx > 0 ? (state.sliceIdx / maxIdx) : 0.5;
+      const centerX = pad + capW * 0.5 + ratio * usable;
+      capsule.style.left = `${centerX}px`;
+
+      dom.btnPrev.disabled = state.sliceIdx <= 0;
+      dom.btnNext.disabled = state.sliceIdx >= maxIdx;
+    }
+
+    function setSlice(newIdx) {
+      if (!state.dims) return;
+      const maxIdx = state.dims.nz - 1;
+      const clamped = Math.max(0, Math.min(maxIdx, Math.round(newIdx)));
+      if (clamped === state.sliceIdx) return;
+      state.sliceIdx = clamped;
+      rebuildOffscreenSlices();
+      renderAllViewports();
+      updateSliceCapsuleUI();
+      updateProbeReadout();
+      AppEvents.emit('sliceChanged', { sliceIdx: state.sliceIdx, physicalK: getPhysicalK(), zMm: getPhysicalZmm() });
+    }
+
+    /* 自动适窗（基于当前切片非空气像素 2%~98% 分位数） */
+    function applyAutoWindow() {
+      const ct = state.volumes.ct;
+      if (!ct || !state.dims) return;
+
+      const { nx, ny } = state.dims;
+      const sliceSize = nx * ny;
+      const k = getPhysicalK();
+      const base = k * sliceSize;
+      const data = ct.data;
+      const slope = ct.slope;
+      const inter = ct.inter;
+
+      // 优先收集非空气像素（HU > -500）
+      const vals = [];
+      for (let i = 0; i < sliceSize; i++) {
+        const hu = data[base + i] * slope + inter;
+        if (hu > -500) vals.push(hu);
+      }
+
+      // 若整层均为空气，则退化为全层像素统计
+      if (vals.length < 64) {
+        vals.length = 0;
+        for (let i = 0; i < sliceSize; i++) {
+          vals.push(data[base + i] * slope + inter);
+        }
+      }
+
+      vals.sort((a, b) => a - b);
+      const pLow = vals[Math.floor(vals.length * 0.02)];
+      const pHigh = vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.98))];
+
+      const ww = Math.max(1, Math.round(pHigh - pLow));
+      const wl = Math.round((pHigh + pLow) * 0.5);
+
+      state.ww = ww;
+      state.wl = wl;
+      dom.inputWW.value = ww;
+      dom.inputWL.value = wl;
+      rebuildOffscreenSlices();
+      renderAllViewports();
+      AppEvents.emit('windowChanged', { ww, wl });
+    }
+
+    /* =========================================================================
+     * 7. 文件上传处理与维度校验（支持渐进式加载 + Auto-ROI 聚焦）
+     * ========================================================================= */
+    async function handleFileUpload(role, file) {
+      if (!file) return;
+      hideError();
+
+      const btnMap = { ct: dom.btnCt, iqqa: dom.btnIqqa, fused: dom.btnFused };
+      const lblMap = { ct: dom.lblCt, iqqa: dom.lblIqqa, fused: dom.lblFused };
+      const defaultLbl = { ct: '原始 CT', iqqa: 'iQQA 分割', fused: '融合分割' };
+      const defaultTitle = {
+        ct: '加载原始动脉期 CT (.nii.gz)',
+        iqqa: '加载 iQQA 分割文件 (.nii.gz)',
+        fused: '加载融合版分割文件 (.nii.gz)',
+      };
+
+      const btn = btnMap[role];
+      const lbl = lblMap[role];
+      btn.classList.add('loading');
+      lbl.textContent = '解析中...';
+
+      try {
+        const isMask = role !== 'ct';
+        const vol = await NiftiParser.parse(file, isMask);
+
+        const prevRef = state.refVol;
+        const hadAlignedAny = Boolean(state.alignedMasks.iqqa || state.alignedMasks.fused);
+        const hadAlignedBoth = Boolean(state.alignedMasks.iqqa && state.alignedMasks.fused);
+
+        state.volumes[role] = vol;
+        btn.classList.remove('loading');
+        btn.classList.add('loaded');
+        lbl.textContent = `${defaultLbl[role]}: ${file.name}`;
+        btn.title = `${defaultLbl[role]} — ${file.name} (${vol.nx}×${vol.ny}×${vol.nz})`;
+
+        if (role === 'ct') {
+          // 打开新 CT 原始数据时默认应用 WW=550, WL=175
+          state.ww = DEFAULT_WW;
+          state.wl = DEFAULT_WL;
+          dom.inputWW.value = DEFAULT_WW;
+          dom.inputWL.value = DEFAULT_WL;
+        }
+
+        // 选择显示参考网格：优先始终以原始 CT 为参考基准；若尚未上传 CT，则以首个上传的分割为临时基准
+        const nextRef = state.volumes.ct || state.refVol || vol;
+        const refChanged = nextRef !== prevRef;
+
+        if (refChanged) {
+          state.refVol = nextRef;
+          state.dims = { nx: nextRef.nx, ny: nextRef.ny, nz: nextRef.nz };
+          state.orient = OrientationMapper.build(nextRef);
+          initOffscreenBuffers(state.orient.imgW, state.orient.imgH);
+          state.sliceIdx = Math.floor(nextRef.nz / 2);
+          state.zoom = 1.0;
+          state.panX = 0;
+          state.panY = 0;
+          state.isFocusedROI = false;
+          state.hoverUV = null;
+          state.hasAutoJumpedOnDiff = false;
+        }
+
+        // 将已上传的 iQQA / 融合分割按物理空间仿射矩阵精确配准至当前参考网格（支持不同维度/裁剪体数据）
+        if (refChanged || role === 'iqqa') {
+          state.alignedMasks.iqqa = SpatialAligner.alignMaskToRef(state.volumes.iqqa, state.refVol);
+        }
+        if (refChanged || role === 'fused') {
+          state.alignedMasks.fused = SpatialAligner.alignMaskToRef(state.volumes.fused, state.refVol);
+        }
+
+        // 更新按钮可用状态
+        dom.btnAutowin.disabled = !state.volumes.ct;
+        dom.btnResetView.disabled = !state.dims;
+
+        // 重算差异热力图与 ROI
+        recomputeDiffHeatmap();
+
+        const hasAlignedAnyNow = Boolean(state.alignedMasks.iqqa || state.alignedMasks.fused);
+        const hasAlignedBothNow = Boolean(state.alignedMasks.iqqa && state.alignedMasks.fused);
+
+        if (hasAlignedAnyNow) {
+          state.roiBounds = computeSegmentationROI(false);
+          dom.btnFocusRoi.disabled = !state.roiBounds;
+        } else {
+          state.roiBounds = null;
+          dom.btnFocusRoi.disabled = true;
+        }
+
+        // Auto-ROI 聚焦与智能跳转切片（按确认的需求执行）
+        if (isMask && state.roiBounds) {
+          if (hasAlignedBothNow && state.diffCounts && state.maxDiffCount > 0 && (!hadAlignedBoth || role === 'iqqa' || role === 'fused')) {
+            let bestK = state.roiBounds.minK;
+            let bestCount = -1;
+            for (let k = 0; k < state.dims.nz; k++) {
+              if (state.diffCounts[k] > bestCount) {
+                bestCount = state.diffCounts[k];
+                bestK = k;
+              }
+            }
+            state.sliceIdx = physicalKToSliceIdx(bestK);
+            state.hasAutoJumpedOnDiff = true;
+          } else if (!hadAlignedAny) {
+            const midK = Math.round((state.roiBounds.minK + state.roiBounds.maxK) * 0.5);
+            state.sliceIdx = physicalKToSliceIdx(midK);
+          }
+          focusOnROI(false);
+        } else if (role === 'ct' && state.roiBounds) {
+          if (hasAlignedBothNow && state.diffCounts && state.maxDiffCount > 0) {
+            let bestK = state.roiBounds.minK;
+            let bestCount = -1;
+            for (let k = 0; k < state.dims.nz; k++) {
+              if (state.diffCounts[k] > bestCount) {
+                bestCount = state.diffCounts[k];
+                bestK = k;
+              }
+            }
+            state.sliceIdx = physicalKToSliceIdx(bestK);
+          } else {
+            const midK = Math.round((state.roiBounds.minK + state.roiBounds.maxK) * 0.5);
+            state.sliceIdx = physicalKToSliceIdx(midK);
+          }
+          focusOnROI(false);
+        }
+
+        rebuildOffscreenSlices();
+        renderAllViewports();
+        updateSliceCapsuleUI();
+        updateProbeReadout();
+        AppEvents.emit('volumeLoaded', { role, volume: vol, dims: state.dims });
+      } catch (err) {
+        btn.classList.remove('loading');
+        if (!state.volumes[role]) {
+          lbl.textContent = defaultLbl[role];
+        } else {
+          lbl.textContent = `${defaultLbl[role]}: ${state.volumes[role].name}`;
+        }
+        showError(err && err.message ? err.message : '解析文件失败，请确认是否为标准 .nii.gz 格式。');
+      } finally {
+        // 清空 input 值，支持重复选择同名修改后的文件
+        const inputMap = { ct: dom.inputCt, iqqa: dom.inputIqqa, fused: dom.inputFused };
+        inputMap[role].value = '';
+      }
+    }
+
+    /* =========================================================================
+     * 8. 统一交互事件绑定（鼠标手势、胶囊滑动、快捷键）
+     * ========================================================================= */
+    function bindEvents() {
+      // 文件选择
+      dom.inputCt.addEventListener('change', e => handleFileUpload('ct', e.target.files[0]));
+      dom.inputIqqa.addEventListener('change', e => handleFileUpload('iqqa', e.target.files[0]));
+      dom.inputFused.addEventListener('change', e => handleFileUpload('fused', e.target.files[0]));
+
+      dom.errorClose.addEventListener('click', hideError);
+
+      // 4 个类别多选过滤
+      document.querySelectorAll('#label-filters input[type="checkbox"]').forEach(chk => {
+        chk.addEventListener('change', () => {
+          const id = Number(chk.dataset.labelId);
+          state.enabledLabels[id] = chk.checked;
+          chk.closest('.check-chip').classList.toggle('active', chk.checked);
+          recomputeDiffHeatmap();
+          rebuildOffscreenSlices();
+          renderAllViewports();
+          updateProbeReadout();
+          AppEvents.emit('filterChanged', { enabledLabels: [...state.enabledLabels], showDiff: state.showDiff });
+        });
+      });
+
+      // 高亮差异开关
+      dom.chkDiff.addEventListener('change', () => {
+        state.showDiff = dom.chkDiff.checked;
+        dom.chipDiff.classList.toggle('active', state.showDiff);
+        rebuildOffscreenSlices();
+        renderAllViewports();
+        AppEvents.emit('filterChanged', { enabledLabels: [...state.enabledLabels], showDiff: state.showDiff });
+      });
+
+      // 反转 Z 轴开关（保持当前正在观察的物理切片或对称镜像索引：按需求 N-1-k 翻转顺序）
+      dom.chkInvertZ.addEventListener('change', () => {
+        state.invertZ = dom.chkInvertZ.checked;
+        dom.chipInvertZ.classList.toggle('active', state.invertZ);
+        drawHeatmap();
+        rebuildOffscreenSlices();
+        renderAllViewports();
+        updateSliceCapsuleUI();
+        updateProbeReadout();
+        AppEvents.emit('sliceChanged', { sliceIdx: state.sliceIdx, physicalK: getPhysicalK(), zMm: getPhysicalZmm(), invertZ: state.invertZ });
+      });
+
+      // WW / WL 手动数值输入
+      const onWWWLInput = () => {
+        const ww = parseFloat(dom.inputWW.value);
+        const wl = parseFloat(dom.inputWL.value);
+        if (Number.isFinite(ww) && ww >= 1) state.ww = ww;
+        if (Number.isFinite(wl)) state.wl = wl;
+        rebuildOffscreenSlices();
+        renderAllViewports();
+        AppEvents.emit('windowChanged', { ww: state.ww, wl: state.wl });
+      };
+      dom.inputWW.addEventListener('input', onWWWLInput);
+      dom.inputWL.addEventListener('input', onWWWLInput);
+
+      dom.btnArterial.addEventListener('click', () => {
+        state.ww = DEFAULT_WW;
+        state.wl = DEFAULT_WL;
+        dom.inputWW.value = DEFAULT_WW;
+        dom.inputWL.value = DEFAULT_WL;
+        rebuildOffscreenSlices();
+        renderAllViewports();
+        AppEvents.emit('windowChanged', { ww: state.ww, wl: state.wl });
+      });
+
+      dom.btnAutowin.addEventListener('click', applyAutoWindow);
+
+      // 掩码透明度
+      dom.inputOpacity.addEventListener('input', () => {
+        const pct = Number(dom.inputOpacity.value);
+        state.opacity = pct / 100;
+        dom.lblOpacity.textContent = `${pct}%`;
+        rebuildOffscreenSlices();
+        renderAllViewports();
+      });
+
+      // 聚焦分割区 / 重置全图
+      dom.btnFocusRoi.addEventListener('click', () => focusOnROI(true));
+      dom.btnResetView.addEventListener('click', resetView);
+
+      // 步进按钮 -1 / +1
+      dom.btnPrev.addEventListener('click', () => setSlice(state.sliceIdx - 1));
+      dom.btnNext.addEventListener('click', () => setSlice(state.sliceIdx + 1));
+
+      // 可滑动切片号胶囊轨道
+      let isScrubbing = false;
+      const scrubToClientX = (clientX) => {
+        if (!state.dims) return;
+        const rect = dom.sliceTrack.getBoundingClientRect();
+        const capW = dom.sliceCapsule.offsetWidth || 128;
+        const pad = 3;
+        const usable = Math.max(1, rect.width - capW - pad * 2);
+        const rel = (clientX - rect.left - pad - capW * 0.5) / usable;
+        const ratio = Math.max(0, Math.min(1, rel));
+        const target = Math.round(ratio * (state.dims.nz - 1));
+        setSlice(target);
+      };
+
+      dom.sliceTrack.addEventListener('pointerdown', e => {
+        if (!state.dims || e.button !== 0) return;
+        isScrubbing = true;
+        dom.sliceTrack.classList.add('scrubbing');
+        dom.sliceTrack.setPointerCapture(e.pointerId);
+        scrubToClientX(e.clientX);
+      });
+
+      dom.sliceTrack.addEventListener('pointermove', e => {
+        if (!isScrubbing) return;
+        scrubToClientX(e.clientX);
+      });
+
+      const endScrub = (e) => {
+        if (!isScrubbing) return;
+        isScrubbing = false;
+        dom.sliceTrack.classList.remove('scrubbing');
+        if (dom.sliceTrack.hasPointerCapture(e.pointerId)) {
+          dom.sliceTrack.releasePointerCapture(e.pointerId);
+        }
+      };
+      dom.sliceTrack.addEventListener('pointerup', endScrub);
+      dom.sliceTrack.addEventListener('pointercancel', endScrub);
+
+      // 三联画布统一鼠标手势（滚轮切层、Ctrl+滚轮指针中心缩放、左键拖拽平移、双击切换 ROI、悬停同步十字准星）
+      let draggingPane = null;
+      let dragStartX = 0;
+      let dragStartY = 0;
+      let panStartX = 0;
+      let panStartY = 0;
+
+      for (const key of ['ct', 'iqqa', 'fused']) {
+        const wrap = panes[key].wrap;
+
+        wrap.addEventListener('wheel', e => {
+          if (!state.orient) {
+            if (e.ctrlKey) e.preventDefault();
+            return;
+          }
+          e.preventDefault();
+
+          if (e.ctrlKey) {
+            // Ctrl + 滚轮：以鼠标指针位置为中心无级缩放 (1.0x ~ 15.0x)
+            const rect = panes[key].canvas.getBoundingClientRect();
+            const sx = e.clientX - rect.left;
+            const sy = e.clientY - rect.top;
+            const vp = getViewportRect(key);
+
+            const zoomFactor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
+            const newZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, state.zoom * zoomFactor));
+            if (Math.abs(newZoom - state.zoom) < 1e-5) return;
+
+            const ratio = newZoom / state.zoom;
+            const relX = (sx - vp.cw * 0.5) / vp.baseScale;
+            const relY = (sy - vp.ch * 0.5) / vp.baseScale;
+
+            state.panX = relX - (relX - state.panX) * ratio;
+            state.panY = relY - (relY - state.panY) * ratio;
+            state.zoom = newZoom;
+
+            if (newZoom <= 1.001) {
+              state.zoom = 1.0;
+              state.panX = 0;
+              state.panY = 0;
+              state.isFocusedROI = false;
+            }
+            renderAllViewports();
+            AppEvents.emit('viewChanged', { zoom: state.zoom, isFocusedROI: state.isFocusedROI });
+            const uv = screenToImageUV(e.clientX, e.clientY, key);
+            if (uv) {
+              state.hoverUV = { u: uv.u, v: uv.v };
+              updateProbeReadout();
+            }
+          } else {
+            // 直接滚轮：切换上下相邻切片
+            const dir = e.deltaY > 0 ? 1 : -1;
+            setSlice(state.sliceIdx + dir);
+          }
+        }, { passive: false });
+
+        wrap.addEventListener('pointerdown', e => {
+          if (!state.orient || e.button !== 0) return;
+          draggingPane = key;
+          dragStartX = e.clientX;
+          dragStartY = e.clientY;
+          panStartX = state.panX;
+          panStartY = state.panY;
+          wrap.classList.add('dragging');
+          wrap.setPointerCapture(e.pointerId);
+        });
+
+        wrap.addEventListener('pointermove', e => {
+          if (!state.orient) return;
+          if (draggingPane === key) {
+            const vp = getViewportRect(key);
+            if (vp.baseScale > 0) {
+              state.panX = panStartX + (e.clientX - dragStartX) / vp.baseScale;
+              state.panY = panStartY + (e.clientY - dragStartY) / vp.baseScale;
+            }
+          }
+          const uv = screenToImageUV(e.clientX, e.clientY, key);
+          if (uv && uv.u >= 0 && uv.u < state.orient.imgW && uv.v >= 0 && uv.v < state.orient.imgH) {
+            state.hoverUV = { u: uv.u, v: uv.v };
+          } else {
+            state.hoverUV = null;
+          }
+          renderAllViewports();
+          updateProbeReadout();
+        });
+
+        const endDrag = (e) => {
+          if (draggingPane !== key) return;
+          draggingPane = null;
+          wrap.classList.remove('dragging');
+          if (wrap.hasPointerCapture(e.pointerId)) {
+            wrap.releasePointerCapture(e.pointerId);
+          }
+        };
+        wrap.addEventListener('pointerup', endDrag);
+        wrap.addEventListener('pointercancel', endDrag);
+
+        wrap.addEventListener('pointerleave', () => {
+          if (draggingPane) return;
+          state.hoverUV = null;
+          renderAllViewports();
+          updateProbeReadout();
+        });
+
+        // 双击画布快速在“聚焦分割区”与“重置全图”之间切换
+        wrap.addEventListener('dblclick', () => {
+          if (!state.orient) return;
+          if (state.isFocusedROI || state.zoom > 1.05) {
+            resetView();
+          } else if (state.roiBounds) {
+            focusOnROI(true);
+          }
+        });
+      }
+
+      // 屏蔽整个页面上的 Ctrl+滚轮 触发浏览器默认缩放
+      window.addEventListener('wheel', e => {
+        if (e.ctrlKey) e.preventDefault();
+      }, { passive: false });
+
+      // 键盘快捷键：方向键切层、长按 Space 瞬间隐藏所有彩色掩码
+      window.addEventListener('keydown', e => {
+        const tag = document.activeElement ? document.activeElement.tagName : '';
+        const isTyping = tag === 'INPUT' && document.activeElement.type !== 'checkbox' && document.activeElement.type !== 'range';
+        if (isTyping) return;
+
+        if (e.code === 'Space') {
+          e.preventDefault();
+          if (!state.hideMasksTemp) {
+            state.hideMasksTemp = true;
+            renderAllViewports();
+          }
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSlice(state.sliceIdx - 1);
+        } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSlice(state.sliceIdx + 1);
+        }
+      });
+
+      window.addEventListener('keyup', e => {
+        if (e.code === 'Space' && state.hideMasksTemp) {
+          state.hideMasksTemp = false;
+          renderAllViewports();
+        }
+      });
+
+      window.addEventListener('blur', () => {
+        if (state.hideMasksTemp) {
+          state.hideMasksTemp = false;
+          renderAllViewports();
+        }
+      });
+
+      // 窗口与工作区尺寸变化自适应重绘（含侧边栏展开/收起/调宽时的三联图像同步缩放）
+      const resizeObserver = new ResizeObserver(() => {
+        renderAllViewports();
+        drawHeatmap();
+        updateSliceCapsuleUI();
+      });
+      resizeObserver.observe(document.getElementById('viewport-grid'));
+      resizeObserver.observe(dom.sliceTrack);
+    }
+
+    /* =========================================================================
+     * 9. 可扩展侧边栏架构（事件总线 AppEvents + 模块注册中心 SidebarManager + AppAPI）
+     *    后续新增侧边栏功能只需调用 SidebarManager.registerPanel({...}) 即可无缝接入
+     * ========================================================================= */
+    const AppEvents = (() => {
+      const listeners = new Map();
+      function on(event, handler) {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event).add(handler);
+        return () => off(event, handler);
+      }
+      function off(event, handler) {
+        const set = listeners.get(event);
+        if (set) set.delete(handler);
+      }
+      function emit(event, payload) {
+        const set = listeners.get(event);
+        if (!set) return;
+        for (const fn of set) {
+          try {
+            fn(payload, event);
+          } catch (err) {
+            console.error(`[AppEvents:${event}]`, err);
+          }
+        }
+      }
+      return { on, off, emit };
+    })();
+
+    const AppAPI = {
+      getState: () => state,
+      getPhysicalK,
+      physicalKToSliceIdx,
+      getPhysicalZmm,
+      getPhysicalZmmByK,
+      setSlice,
+      setWindow(ww, wl) {
+        if (Number.isFinite(ww) && ww >= 1) {
+          state.ww = ww;
+          dom.inputWW.value = ww;
+        }
+        if (Number.isFinite(wl)) {
+          state.wl = wl;
+          dom.inputWL.value = wl;
+        }
+        rebuildOffscreenSlices();
+        renderAllViewports();
+        AppEvents.emit('windowChanged', { ww: state.ww, wl: state.wl });
+      },
+      focusROI: (useEnabled = true) => focusOnROI(useEnabled),
+      resetView,
+      on: AppEvents.on,
+      off: AppEvents.off,
+    };
+
+    const SidebarManager = (() => {
+      const drawer = document.getElementById('side-drawer');
+      const toggleBtn = document.getElementById('btn-sidebar-toggle');
+      const resizer = document.getElementById('sidebar-resizer');
+      const panelsRoot = document.getElementById('sidebar-panels');
+      const emptyEl = document.getElementById('sidebar-empty');
+
+      const MIN_WIDTH = 220;
+      const MAX_WIDTH = 520;
+      let width = 290;
+      let openState = false;
+      let animRafId = null;
+
+      // 已注册的扩展功能面板：id -> { def, sectionEl, bodyEl, badgeEl }
+      const panels = new Map();
+
+      function syncTransitionFrames(durationMs = 240) {
+        if (animRafId) cancelAnimationFrame(animRafId);
+        const start = performance.now();
+        const tick = (now) => {
+          renderAllViewports();
+          if (now - start < durationMs) {
+            animRafId = requestAnimationFrame(tick);
+          } else {
+            animRafId = null;
+          }
+        };
+        animRafId = requestAnimationFrame(tick);
+      }
+
+      function applyOpenState(nextOpen) {
+        openState = Boolean(nextOpen);
+        drawer.classList.toggle('open', openState);
+        drawer.setAttribute('aria-hidden', String(!openState));
+        toggleBtn.classList.toggle('open', openState);
+        toggleBtn.setAttribute('aria-expanded', String(openState));
+        const tip = openState ? '收起侧边栏' : '展开侧边栏';
+        toggleBtn.title = tip;
+        toggleBtn.setAttribute('aria-label', tip);
+        syncTransitionFrames(240);
+        AppEvents.emit('sidebarToggled', { open: openState, width });
+      }
+
+      function setWidth(px) {
+        const clamped = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(px)));
+        width = clamped;
+        drawer.style.setProperty('--sidebar-width', `${clamped}px`);
+        renderAllViewports();
+      }
+
+      function updateEmptyVisibility() {
+        emptyEl.style.display = panels.size > 0 ? 'none' : 'flex';
+      }
+
+      function reorderDOM() {
+        const sorted = Array.from(panels.values()).sort(
+          (a, b) => (a.def.order ?? 100) - (b.def.order ?? 100)
+        );
+        for (const item of sorted) {
+          panelsRoot.appendChild(item.sectionEl);
+        }
+      }
+
+      /**
+       * 注册一个侧边栏扩展模块
+       * @param {Object} def
+       * @param {string} def.id - 唯一模块 ID
+       * @param {string} def.title - 模块标题
+       * @param {string} [def.badge] - 可选徽章文本
+       * @param {number} [def.order=100] - 排序权重（越小越靠前）
+       * @param {boolean} [def.collapsible=true] - 卡片自身是否可折叠
+       * @param {boolean} [def.defaultOpen=true] - 卡片默认是否展开
+       * @param {(container: HTMLElement, api: typeof AppAPI) => void} def.render - 初始渲染函数
+       * @param {(event: string, payload: any, container: HTMLElement, api: typeof AppAPI) => void} [def.onStateChange] - 核心状态变化回调
+       * @param {() => void} [def.destroy] - 卸载清理回调
+       */
+      function registerPanel(def) {
+        if (!def || !def.id) {
+          throw new Error('SidebarManager.registerPanel 需要提供唯一的 id 字段。');
+        }
+        if (panels.has(def.id)) {
+          unregisterPanel(def.id);
+        }
+
+        const sectionEl = document.createElement('section');
+        sectionEl.className = 'sidebar-section';
+        sectionEl.dataset.panelId = def.id;
+        if (def.defaultOpen === false) {
+          sectionEl.classList.add('collapsed');
+        }
+
+        const headerEl = document.createElement('div');
+        headerEl.className = 'sidebar-section-header';
+
+        const titleEl = document.createElement('div');
+        titleEl.className = 'sidebar-section-title';
+        titleEl.textContent = def.title || def.id;
+
+        const metaEl = document.createElement('div');
+        metaEl.className = 'sidebar-section-meta';
+
+        const badgeEl = document.createElement('span');
+        badgeEl.className = 'sidebar-badge';
+        if (def.badge) {
+          badgeEl.textContent = def.badge;
+        } else {
+          badgeEl.style.display = 'none';
+        }
+        metaEl.appendChild(badgeEl);
+
+        let chevronEl = null;
+        if (def.collapsible !== false) {
+          chevronEl = document.createElement('span');
+          chevronEl.className = 'sidebar-chevron';
+          chevronEl.textContent = '▼';
+          metaEl.appendChild(chevronEl);
+          headerEl.addEventListener('click', () => {
+            sectionEl.classList.toggle('collapsed');
+          });
+        } else {
+          headerEl.style.cursor = 'default';
+        }
+
+        headerEl.appendChild(titleEl);
+        headerEl.appendChild(metaEl);
+
+        const bodyEl = document.createElement('div');
+        bodyEl.className = 'sidebar-section-body';
+
+        sectionEl.appendChild(headerEl);
+        sectionEl.appendChild(bodyEl);
+
+        const addHeaderControl = (el) => {
+          if (!el) return;
+          el.addEventListener('click', (e) => e.stopPropagation());
+          el.addEventListener('mousedown', (e) => e.stopPropagation());
+          if (chevronEl && chevronEl.parentNode === metaEl) {
+            metaEl.insertBefore(el, chevronEl);
+          } else {
+            metaEl.appendChild(el);
+          }
+        };
+
+        const record = { def, sectionEl, bodyEl, badgeEl };
+        panels.set(def.id, record);
+        reorderDOM();
+        updateEmptyVisibility();
+
+        if (typeof def.render === 'function') {
+          def.render(bodyEl, AppAPI, { addHeaderControl });
+        }
+
+        return {
+          setBadge(text) {
+            if (text === null || text === undefined || text === '') {
+              badgeEl.style.display = 'none';
+            } else {
+              badgeEl.textContent = String(text);
+              badgeEl.style.display = '';
+            }
+          },
+          addHeaderControl,
+          getContainer: () => bodyEl,
+          unregister: () => unregisterPanel(def.id),
+        };
+      }
+
+      function unregisterPanel(id) {
+        const record = panels.get(id);
+        if (!record) return false;
+        if (typeof record.def.destroy === 'function') {
+          try { record.def.destroy(); } catch (e) { console.error(e); }
+        }
+        record.sectionEl.remove();
+        panels.delete(id);
+        updateEmptyVisibility();
+        return true;
+      }
+
+      // 将核心状态事件统一转发给所有已注册的扩展模块
+      for (const evtName of ['volumeLoaded', 'sliceChanged', 'filterChanged', 'windowChanged', 'viewChanged', 'sidebarToggled']) {
+        AppEvents.on(evtName, (payload) => {
+          for (const record of panels.values()) {
+            if (typeof record.def.onStateChange === 'function') {
+              try {
+                record.def.onStateChange(evtName, payload, record.bodyEl, AppAPI);
+              } catch (err) {
+                console.error(`[SidebarPanel:${record.def.id}]`, err);
+              }
+            }
+          }
+        });
+      }
+
+      // 边缘展开(>) / 收起(<)按钮事件
+      toggleBtn.addEventListener('click', () => applyOpenState(!openState));
+      drawer.addEventListener('transitionend', (e) => {
+        if (e.propertyName === 'width') renderAllViewports();
+      });
+
+      // 右边缘拖拽自由调宽（联动右侧三联图实时缩放）
+      let isResizing = false;
+      let startX = 0;
+      let startW = width;
+
+      resizer.addEventListener('pointerdown', (e) => {
+        if (!openState || e.button !== 0) return;
+        isResizing = true;
+        startX = e.clientX;
+        startW = width;
+        drawer.classList.add('resizing');
+        resizer.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      });
+
+      resizer.addEventListener('pointermove', (e) => {
+        if (!isResizing) return;
+        setWidth(startW + (e.clientX - startX));
+      });
+
+      const endResize = (e) => {
+        if (!isResizing) return;
+        isResizing = false;
+        drawer.classList.remove('resizing');
+        if (resizer.hasPointerCapture(e.pointerId)) {
+          resizer.releasePointerCapture(e.pointerId);
+        }
+        renderAllViewports();
+      };
+      resizer.addEventListener('pointerup', endResize);
+      resizer.addEventListener('pointercancel', endResize);
+
+      return {
+        open: () => applyOpenState(true),
+        close: () => applyOpenState(false),
+        toggle: () => applyOpenState(!openState),
+        isOpen: () => openState,
+        getWidth: () => width,
+        setWidth,
+        registerPanel,
+        unregisterPanel,
+        listPanels: () => Array.from(panels.keys()),
+      };
+    })();
+
+    AppAPI.sidebar = SidebarManager;
+    window.SidebarManager = SidebarManager;
+    window.AppAPI = AppAPI;
+
+    /* 注册内置侧边栏模块：差异切片排序定位（支持全部或任选四种分割类别单独排序） */
+    (() => {
+      const TARGETS = [
+        { key: 'all', label: '全部', color: null },
+        { key: 1, label: '肾静脉', color: 'var(--c-vein)' },
+        { key: 2, label: '肾脏', color: 'var(--c-kidney)' },
+        { key: 3, label: '肾动脉', color: 'var(--c-artery)' },
+        { key: 4, label: '病灶', color: 'var(--c-lesion)' },
+      ];
+
+      let selectedTarget = 'all';
+      let listEl = null;
+      let menuEl = null;
+      let triggerBtn = null;
+      let onDocPointerDown = null;
+      let onDocKeyDown = null;
+      let onWinResize = null;
+
+      function computeRanking(api) {
+        const st = api.getState();
+        const qData = st.alignedMasks.iqqa;
+        const fData = st.alignedMasks.fused;
+        const dims = st.dims;
+        if (!qData || !fData || !dims) return null;
+
+        const { nx, ny, nz } = dims;
+        const sliceSize = nx * ny;
+        const items = [];
+
+        for (let k = 0; k < nz; k++) {
+          const base = k * sliceSize;
+          const end = base + sliceSize;
+          let count = 0;
+
+          if (selectedTarget === 'all') {
+            for (let p = base; p < end; p++) {
+              const q = qData[p];
+              const f = fData[p];
+              if (q !== f && ((q >= 1 && q <= 4) || (f >= 1 && f <= 4))) {
+                count++;
+              }
+            }
+          } else {
+            const labelId = selectedTarget;
+            for (let p = base; p < end; p++) {
+              if ((qData[p] === labelId) !== (fData[p] === labelId)) {
+                count++;
+              }
+            }
+          }
+
+          if (count > 0) {
+            const zMm = api.getPhysicalZmmByK(k);
+            items.push({ k, zMm, count });
+          }
+        }
+
+        items.sort((a, b) => (b.count - a.count) || (a.k - b.k));
+        return items;
+      }
+
+      function syncActiveRow(api) {
+        if (!listEl) return;
+        const activeK = api.getState().dims ? String(api.getPhysicalK()) : null;
+        listEl.querySelectorAll('.diff-rank-item').forEach((btn) => {
+          btn.classList.toggle('active', activeK !== null && btn.dataset.k === activeK);
+        });
+      }
+
+      function renderList(api) {
+        if (!listEl) return;
+        const items = computeRanking(api);
+
+        if (items === null) {
+          listEl.innerHTML = '<div class="diff-rank-empty">请同时加载 iQQA 分割与融合分割文件</div>';
+          return;
+        }
+
+        if (items.length === 0) {
+          listEl.innerHTML = '<div class="diff-rank-empty">当前筛选类别在所有切片中无差异</div>';
+          return;
+        }
+
+        const maxCount = items[0].count;
+        const activeK = api.getPhysicalK();
+        const frag = document.createDocumentFragment();
+
+        items.forEach((item, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'diff-rank-item' + (idx < 3 ? ' top3' : '') + (item.k === activeK ? ' active' : '');
+          btn.dataset.k = String(item.k);
+
+          const zText = item.zMm !== null ? `${item.zMm.toFixed(2)} mm` : `层 ${item.k}`;
+          const pct = Math.max(4, Math.round((item.count / maxCount) * 100));
+
+          const numEl = document.createElement('span');
+          numEl.className = 'diff-rank-num';
+          numEl.textContent = `#${idx + 1}`;
+
+          const mainEl = document.createElement('span');
+          mainEl.className = 'diff-rank-main';
+          const mmEl = document.createElement('span');
+          mmEl.className = 'diff-rank-mm';
+          mmEl.textContent = zText;
+          const barBg = document.createElement('span');
+          barBg.className = 'diff-rank-bar-bg';
+          const barFill = document.createElement('span');
+          barFill.className = 'diff-rank-bar-fill';
+          barFill.style.width = `${pct}%`;
+          barBg.appendChild(barFill);
+          mainEl.appendChild(mmEl);
+          mainEl.appendChild(barBg);
+
+          const pxEl = document.createElement('span');
+          pxEl.className = 'diff-rank-px';
+          pxEl.textContent = `${item.count} px`;
+
+          btn.appendChild(numEl);
+          btn.appendChild(mainEl);
+          btn.appendChild(pxEl);
+          btn.title = `点击跳转至 ${zText}（差异 ${item.count} 像素）`;
+
+          btn.addEventListener('click', () => {
+            api.setSlice(api.physicalKToSliceIdx(item.k));
+          });
+
+          frag.appendChild(btn);
+        });
+
+        listEl.innerHTML = '';
+        listEl.appendChild(frag);
+      }
+
+      SidebarManager.registerPanel({
+        id: 'diff-ranker',
+        title: '差异切片排序定位',
+        order: 10,
+        collapsible: true,
+        defaultOpen: true,
+        render(container, api, ctx) {
+          triggerBtn = document.createElement('button');
+          triggerBtn.type = 'button';
+          triggerBtn.className = 'diff-rank-trigger';
+          triggerBtn.id = 'diff-rank-select';
+          triggerBtn.setAttribute('aria-haspopup', 'listbox');
+          triggerBtn.setAttribute('aria-expanded', 'false');
+          triggerBtn.title = '选择排序分割类别';
+
+          const labelWrap = document.createElement('span');
+          labelWrap.className = 'diff-rank-trigger-label';
+          const triggerSwatch = document.createElement('span');
+          triggerSwatch.className = 'diff-rank-swatch';
+          const triggerText = document.createElement('span');
+          labelWrap.appendChild(triggerSwatch);
+          labelWrap.appendChild(triggerText);
+
+          const caretSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          caretSvg.setAttribute('viewBox', '0 0 12 12');
+          caretSvg.setAttribute('fill', 'none');
+          caretSvg.setAttribute('stroke', 'currentColor');
+          caretSvg.setAttribute('stroke-width', '1.6');
+          caretSvg.setAttribute('stroke-linecap', 'round');
+          caretSvg.setAttribute('stroke-linejoin', 'round');
+          caretSvg.setAttribute('aria-hidden', 'true');
+          caretSvg.classList.add('diff-rank-caret');
+          const caretPoly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+          caretPoly.setAttribute('points', '2.5,4.5 6,8 9.5,4.5');
+          caretSvg.appendChild(caretPoly);
+
+          triggerBtn.appendChild(labelWrap);
+          triggerBtn.appendChild(caretSvg);
+
+          menuEl = document.createElement('div');
+          menuEl.className = 'diff-rank-menu';
+          menuEl.id = 'diff-rank-menu';
+          menuEl.setAttribute('role', 'listbox');
+
+          const syncDropdownUI = () => {
+            const cur = TARGETS.find((t) => t.key === selectedTarget) || TARGETS[0];
+            triggerText.textContent = cur.label;
+            if (cur.color) {
+              triggerSwatch.style.background = cur.color;
+              triggerSwatch.style.display = 'inline-block';
+            } else {
+              triggerSwatch.style.display = 'none';
+            }
+            menuEl.querySelectorAll('.diff-rank-option').forEach((opt) => {
+              const active = opt.dataset.value === String(selectedTarget);
+              opt.classList.toggle('active', active);
+              opt.setAttribute('aria-selected', String(active));
+            });
+          };
+
+          const closeMenu = () => {
+            if (!menuEl || !triggerBtn) return;
+            menuEl.classList.remove('open');
+            triggerBtn.classList.remove('open');
+            triggerBtn.setAttribute('aria-expanded', 'false');
+          };
+
+          const positionMenu = () => {
+            const rect = triggerBtn.getBoundingClientRect();
+            const menuW = Math.max(menuEl.offsetWidth || 96, rect.width);
+            const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
+            menuEl.style.left = `${Math.round(left)}px`;
+            menuEl.style.top = `${Math.round(rect.bottom + 4)}px`;
+          };
+
+          const openMenu = () => {
+            menuEl.classList.add('open');
+            triggerBtn.classList.add('open');
+            triggerBtn.setAttribute('aria-expanded', 'true');
+            positionMenu();
+          };
+
+          for (const t of TARGETS) {
+            const optBtn = document.createElement('button');
+            optBtn.type = 'button';
+            optBtn.className = 'diff-rank-option';
+            optBtn.dataset.value = String(t.key);
+            optBtn.setAttribute('role', 'option');
+
+            if (t.color) {
+              const sw = document.createElement('span');
+              sw.className = 'diff-rank-swatch';
+              sw.style.background = t.color;
+              optBtn.appendChild(sw);
+            }
+            const lbl = document.createElement('span');
+            lbl.textContent = t.label;
+            optBtn.appendChild(lbl);
+
+            optBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              selectedTarget = t.key;
+              syncDropdownUI();
+              closeMenu();
+              renderList(api);
+            });
+
+            menuEl.appendChild(optBtn);
+          }
+
+          document.body.appendChild(menuEl);
+          syncDropdownUI();
+
+          triggerBtn.addEventListener('click', () => {
+            if (menuEl.classList.contains('open')) {
+              closeMenu();
+            } else {
+              openMenu();
+            }
+          });
+
+          onDocPointerDown = (e) => {
+            if (!menuEl.classList.contains('open')) return;
+            if (triggerBtn.contains(e.target) || menuEl.contains(e.target)) return;
+            closeMenu();
+          };
+          onDocKeyDown = (e) => {
+            if (e.key === 'Escape' && menuEl.classList.contains('open')) {
+              closeMenu();
+            }
+          };
+          onWinResize = () => closeMenu();
+
+          document.addEventListener('pointerdown', onDocPointerDown);
+          document.addEventListener('keydown', onDocKeyDown);
+          window.addEventListener('resize', onWinResize);
+
+          ctx.addHeaderControl(triggerBtn);
+
+          listEl = document.createElement('div');
+          listEl.className = 'diff-rank-list';
+          container.appendChild(listEl);
+          renderList(api);
+        },
+        onStateChange(event, _payload, _container, api) {
+          if (event === 'volumeLoaded') {
+            renderList(api);
+          } else if (event === 'sliceChanged') {
+            syncActiveRow(api);
+          } else if (event === 'sidebarToggled' && menuEl && triggerBtn) {
+            menuEl.classList.remove('open');
+            triggerBtn.classList.remove('open');
+            triggerBtn.setAttribute('aria-expanded', 'false');
+          }
+        },
+        destroy() {
+          if (onDocPointerDown) document.removeEventListener('pointerdown', onDocPointerDown);
+          if (onDocKeyDown) document.removeEventListener('keydown', onDocKeyDown);
+          if (onWinResize) window.removeEventListener('resize', onWinResize);
+          if (menuEl && menuEl.parentNode) menuEl.parentNode.removeChild(menuEl);
+        },
+      });
+    })();
+
+    bindEvents();
+    renderAllViewports();
+    updateSliceCapsuleUI();
+  </script>
+</body>
+</html>
