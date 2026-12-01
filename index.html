@@ -2007,6 +2007,109 @@
     })();
 
     /* =========================================================================
+     * 3.8 IndexedDB 本地缓存 & Gzip 解压工具（支持跨会话秒开与按层按需加载）
+     * ========================================================================= */
+    const CaseCache = (() => {
+      const DB_NAME = 'ct-viewer-case-cache';
+      const STORE = 'files';
+      let dbPromise = null;
+
+      function openDB() {
+        if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+        if (!dbPromise) {
+          dbPromise = new Promise((resolve) => {
+            try {
+              const req = indexedDB.open(DB_NAME, 1);
+              req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains(STORE)) {
+                  db.createObjectStore(STORE);
+                }
+              };
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => resolve(null);
+            } catch {
+              resolve(null);
+            }
+          });
+        }
+        return dbPromise;
+      }
+
+      async function getBlob(key) {
+        const db = await openDB();
+        if (!db) return null;
+        return new Promise((resolve) => {
+          try {
+            const tx = db.transaction(STORE, 'readonly');
+            const req = tx.objectStore(STORE).get(key);
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+
+      async function setBlob(key, blob) {
+        const db = await openDB();
+        if (!db) return;
+        return new Promise((resolve) => {
+          try {
+            const tx = db.transaction(STORE, 'readwrite');
+            tx.objectStore(STORE).put(blob, key);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          } catch {
+            resolve();
+          }
+        });
+      }
+
+      async function hasAny(keys) {
+        const db = await openDB();
+        if (!db) return false;
+        const checks = await Promise.all(keys.map((u) => new Promise((resolve) => {
+          try {
+            const tx = db.transaction(STORE, 'readonly');
+            const req = tx.objectStore(STORE).getKey(u);
+            req.onsuccess = () => resolve(Boolean(req.result));
+            req.onerror = () => resolve(false);
+          } catch {
+            resolve(false);
+          }
+        })));
+        return checks.some(Boolean);
+      }
+
+      async function hasAll(keys) {
+        const db = await openDB();
+        if (!db) return false;
+        const checks = await Promise.all(keys.map((u) => new Promise((resolve) => {
+          try {
+            const tx = db.transaction(STORE, 'readonly');
+            const req = tx.objectStore(STORE).getKey(u);
+            req.onsuccess = () => resolve(Boolean(req.result));
+            req.onerror = () => resolve(false);
+          } catch {
+            resolve(false);
+          }
+        })));
+        return checks.every(Boolean);
+      }
+
+      return { getBlob, setBlob, hasAny, hasAll };
+    })();
+
+    async function decompressGzipBuffer(arrayBuffer) {
+      if (typeof DecompressionStream === 'undefined') {
+        throw new Error('当前浏览器不支持原生 DecompressionStream。');
+      }
+      const ds = new DecompressionStream('gzip');
+      return await new Response(new Blob([arrayBuffer]).stream().pipeThrough(ds)).arrayBuffer();
+    }
+
+    /* =========================================================================
      * 4. 应用核心状态与差分计算引擎
      * ========================================================================= */
     const state = {
@@ -2020,6 +2123,7 @@
         iqqa: null,
         fused: null,
       },
+      stream: null,         // 按层流式病例：{ caseId, caseItem, meta, roles, cache, inflight, abortCtrl }
       dims: null,           // { nx, ny, nz }（对应 refVol）
       orient: null,         // OrientationMapper 输出
       sliceIdx: 0,          // 0 .. nz-1（UI 显示索引）
@@ -2083,12 +2187,176 @@
         buf.canvas.width = imgW;
         buf.canvas.height = imgH;
         buf.ctx = buf.canvas.getContext('2d', { alpha: false });
+        buf.ctx.fillStyle = '#020304';
+        buf.ctx.fillRect(0, 0, imgW, imgH);
         buf.imgData = buf.ctx.createImageData(imgW, imgH);
+      }
+    }
+
+    /* 统一获取第 k 层的 CT / iQQA / 融合切片平面（兼容本地完整体数据与按层流式缓存） */
+    function getSlicePlanes(k) {
+      if (!state.dims) return { ct: null, iqqa: null, fused: null, needsStream: false };
+      const sliceSize = state.dims.nx * state.dims.ny;
+      const sliceOffset = k * sliceSize;
+      const stStream = state.stream;
+      const streamSlice = stStream ? stStream.cache.get(k) : null;
+
+      let ctPlane = null;
+      if (state.volumes.ct && state.volumes.ct.data) {
+        ctPlane = { data: state.volumes.ct.data, offset: sliceOffset, slope: state.volumes.ct.slope, inter: state.volumes.ct.inter };
+      } else if (stStream && stStream.roles.ct && streamSlice) {
+        ctPlane = { data: streamSlice.ct, offset: 0, slope: 1, inter: 0 };
+      }
+
+      let qPlane = null;
+      if (state.alignedMasks.iqqa) {
+        qPlane = { data: state.alignedMasks.iqqa, offset: sliceOffset };
+      } else if (stStream && stStream.roles.iqqa && streamSlice) {
+        qPlane = { data: streamSlice.iqqa, offset: 0 };
+      }
+
+      let fPlane = null;
+      if (state.alignedMasks.fused) {
+        fPlane = { data: state.alignedMasks.fused, offset: sliceOffset };
+      } else if (stStream && stStream.roles.fused && streamSlice) {
+        fPlane = { data: streamSlice.fused, offset: 0 };
+      }
+
+      const needsStream = Boolean(stStream && !streamSlice && (
+        (stStream.roles.ct && !state.volumes.ct) ||
+        (stStream.roles.iqqa && !state.alignedMasks.iqqa) ||
+        (stStream.roles.fused && !state.alignedMasks.fused)
+      ));
+
+      return { ct: ctPlane, iqqa: qPlane, fused: fPlane, needsStream };
+    }
+
+    function getStreamSliceUrl(stream, k) {
+      const kStr = String(k).padStart(3, '0');
+      return stream.meta.slicePattern.replace('{k}', kStr);
+    }
+
+    async function fetchStreamSlice(stream, k, onBytes) {
+      if (stream.cache.has(k)) return stream.cache.get(k);
+      if (stream.inflight.has(k)) return stream.inflight.get(k);
+
+      const url = getStreamSliceUrl(stream, k);
+      const task = (async () => {
+        let gzBuf = null;
+        const cachedBlob = await CaseCache.getBlob(url);
+        if (cachedBlob) {
+          gzBuf = await cachedBlob.arrayBuffer();
+          if (onBytes) onBytes(gzBuf.byteLength, gzBuf.byteLength, true);
+        } else {
+          const resp = await fetch(url, { credentials: 'same-origin', signal: stream.abortCtrl.signal });
+          if (!resp.ok) throw new Error(`切片加载失败 HTTP ${resp.status}`);
+          const expected = Number(resp.headers.get('content-length')) || stream.caseItem.avgSliceBytes || 0;
+          if (resp.body && resp.body.getReader && onBytes) {
+            const reader = resp.body.getReader();
+            const chunks = [];
+            let received = 0;
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(value);
+              received += value.byteLength;
+              onBytes(received, expected || received, false);
+            }
+            const blob = new Blob(chunks, { type: 'application/gzip' });
+            await CaseCache.setBlob(url, blob);
+            gzBuf = await blob.arrayBuffer();
+          } else {
+            const blob = await resp.blob();
+            await CaseCache.setBlob(url, blob);
+            gzBuf = await blob.arrayBuffer();
+            if (onBytes) onBytes(gzBuf.byteLength, gzBuf.byteLength, false);
+          }
+        }
+
+        const rawBuf = await decompressGzipBuffer(gzBuf);
+        const pxCount = stream.meta.nx * stream.meta.ny;
+        const planes = {
+          ct: new Int16Array(rawBuf, 0, pxCount),
+          iqqa: new Uint8Array(rawBuf, pxCount * 2, pxCount),
+          fused: new Uint8Array(rawBuf, pxCount * 3, pxCount),
+        };
+        stream.cache.set(k, planes);
+        return planes;
+      })();
+
+      stream.inflight.set(k, task);
+      try {
+        return await task;
+      } finally {
+        stream.inflight.delete(k);
+      }
+    }
+
+    function prefetchNeighborSlices(stream, centerK) {
+      if (!stream || state.stream !== stream || stream.abortCtrl.signal.aborted) return;
+      const nz = stream.meta.nz;
+      const offsets = [1, -1, 2, -2, 3, -3];
+      const queue = [];
+      for (const d of offsets) {
+        const nk = centerK + d;
+        if (nk >= 0 && nk < nz && !stream.cache.has(nk) && !stream.inflight.has(nk)) {
+          queue.push(nk);
+        }
+      }
+      if (queue.length === 0) return;
+
+      (async () => {
+        for (const nk of queue) {
+          if (state.stream !== stream || stream.abortCtrl.signal.aborted) return;
+          try {
+            await fetchStreamSlice(stream, nk);
+            AppEvents.emit('streamSliceCached', { caseId: stream.caseId, k: nk });
+          } catch {
+            return;
+          }
+        }
+      })();
+    }
+
+    async function ensureStreamSlice(k, isCurrent = true, onBytes) {
+      const stream = state.stream;
+      if (!stream) return;
+      try {
+        await fetchStreamSlice(stream, k, onBytes);
+        if (state.stream !== stream) return;
+        if (isCurrent && getPhysicalK() === k) {
+          rebuildOffscreenSlices();
+          renderAllViewports();
+          updateProbeReadout();
+        }
+        if (isCurrent) {
+          prefetchNeighborSlices(stream, k);
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        console.error(err);
       }
     }
 
     /* 计算当前已勾选类别下的逐层差异统计（用于底部切片轨道差异热力底纹） */
     function recomputeDiffHeatmap() {
+      const en = state.enabledLabels;
+      if (state.stream && state.stream.roles.iqqa && state.stream.roles.fused && !state.alignedMasks.iqqa && !state.alignedMasks.fused && state.dims) {
+        const bitmask = (en[1] ? 1 : 0) | (en[2] ? 2 : 0) | (en[3] ? 4 : 0) | (en[4] ? 8 : 0);
+        const arr = state.stream.meta.diffByMask[String(bitmask)] || [];
+        const counts = new Uint32Array(state.dims.nz);
+        let maxC = 0;
+        for (let k = 0; k < state.dims.nz; k++) {
+          const v = arr[k] || 0;
+          counts[k] = v;
+          if (v > maxC) maxC = v;
+        }
+        state.diffCounts = counts;
+        state.maxDiffCount = maxC;
+        drawHeatmap();
+        return;
+      }
+
       const qData = state.alignedMasks.iqqa;
       const fData = state.alignedMasks.fused;
       if (!qData || !fData || !state.dims) {
@@ -2100,7 +2368,6 @@
 
       const { nx, ny, nz } = state.dims;
       const sliceSize = nx * ny;
-      const en = state.enabledLabels;
 
       const counts = new Uint32Array(nz);
       let maxC = 0;
@@ -2129,6 +2396,21 @@
 
     /* 计算非零分割体素的最小包围盒（用于 Auto-ROI 聚焦） */
     function computeSegmentationROI(useEnabledFilter = false) {
+      if (state.stream && (state.stream.roles.iqqa || state.stream.roles.fused) && !state.alignedMasks.iqqa && !state.alignedMasks.fused && state.orient) {
+        const r = state.stream.meta.roi;
+        if (!r) return null;
+        const [u1, v1] = state.orient.ijToUV(r.minI, r.minJ);
+        const [u2, v2] = state.orient.ijToUV(r.maxI, r.maxJ);
+        return {
+          minU: Math.min(u1, u2),
+          maxU: Math.max(u1, u2),
+          minV: Math.min(v1, v2),
+          maxV: Math.max(v1, v2),
+          minK: r.minK,
+          maxK: r.maxK,
+        };
+      }
+
       const qData = state.alignedMasks.iqqa;
       const fData = state.alignedMasks.fused;
       if ((!qData && !fData) || !state.dims || !state.orient) return null;
@@ -2190,18 +2472,29 @@
     function rebuildOffscreenSlices() {
       if (!state.dims || !state.orient) return;
 
-      const { nx, ny } = state.dims;
       const { imgW, imgH, sliceLUT } = state.orient;
       const k = getPhysicalK();
-      const sliceOffset = k * nx * ny;
-      const totalPx = imgW * imgH;
+      const planes = getSlicePlanes(k);
 
-      const ctVol = state.volumes.ct;
-      const ctData = ctVol ? ctVol.data : null;
-      const ctSlope = ctVol ? ctVol.slope : 1;
-      const ctInter = ctVol ? ctVol.inter : 0;
-      const qData = state.alignedMasks.iqqa;
-      const fData = state.alignedMasks.fused;
+      if (planes.needsStream) {
+        ensureStreamSlice(k, true);
+        // 若当前层尚未下载完成，保留上一帧避免切层闪烁黑屏
+        return;
+      }
+
+      const totalPx = imgW * imgH;
+      const ctPlane = planes.ct;
+      const qPlane = planes.iqqa;
+      const fPlane = planes.fused;
+
+      const ctData = ctPlane ? ctPlane.data : null;
+      const ctOff = ctPlane ? ctPlane.offset : 0;
+      const ctSlope = ctPlane ? ctPlane.slope : 1;
+      const ctInter = ctPlane ? ctPlane.inter : 0;
+      const qData = qPlane ? qPlane.data : null;
+      const qOff = qPlane ? qPlane.offset : 0;
+      const fData = fPlane ? fPlane.data : null;
+      const fOff = fPlane ? fPlane.offset : 0;
 
       const ww = Math.max(1, state.ww);
       const winMin = state.wl - ww * 0.5;
@@ -2219,13 +2512,13 @@
       const dR = DIFF_RGB[0], dG = DIFF_RGB[1], dB = DIFF_RGB[2];
 
       for (let idx = 0; idx < totalPx; idx++) {
-        const voxIdx = sliceOffset + sliceLUT[idx];
+        const localIdx = sliceLUT[idx];
         const o = idx * 4;
 
         // 1. 原始 CT 灰度值（未加载 CT 时以深灰背景衬托掩码）
         let g = 18;
         if (ctData) {
-          const hu = ctData[voxIdx] * ctSlope + ctInter;
+          const hu = ctData[ctOff + localIdx] * ctSlope + ctInter;
           let scaled = (hu - winMin) * invWW;
           if (scaled <= 0) g = 0;
           else if (scaled >= 255) g = 255;
@@ -2238,8 +2531,8 @@
         dstCT[o + 2] = g;
         dstCT[o + 3] = 255;
 
-        const q = qData ? qData[voxIdx] : 0;
-        const f = fData ? fData[voxIdx] : 0;
+        const q = qData ? qData[qOff + localIdx] : 0;
+        const f = fData ? fData[fOff + localIdx] : 0;
         const qValid = q >= 1 && q <= 4 && en[q];
         const fValid = f >= 1 && f <= 4 && en[f];
 
@@ -2545,19 +2838,20 @@
 
       const [voxI, voxJ] = state.orient.uvToVoxelIJ(u, v);
       const k = getPhysicalK();
-      const voxIdx = k * state.dims.nx * state.dims.ny + voxJ * state.dims.nx + voxI;
+      const localIdx = voxJ * state.dims.nx + voxI;
+      const planes = getSlicePlanes(k);
 
       dom.probeXY.textContent = `(${voxI}, ${voxJ})`;
 
-      if (state.volumes.ct) {
-        const hu = Math.round(state.volumes.ct.data[voxIdx] * state.volumes.ct.slope + state.volumes.ct.inter);
+      if (planes.ct) {
+        const hu = Math.round(planes.ct.data[planes.ct.offset + localIdx] * planes.ct.slope + planes.ct.inter);
         dom.probeHU.textContent = `${hu} HU`;
       } else {
         dom.probeHU.textContent = '-- HU';
       }
 
-      const q = state.alignedMasks.iqqa ? state.alignedMasks.iqqa[voxIdx] : null;
-      const f = state.alignedMasks.fused ? state.alignedMasks.fused[voxIdx] : null;
+      const q = planes.iqqa ? planes.iqqa.data[planes.iqqa.offset + localIdx] : null;
+      const f = planes.fused ? planes.fused.data[planes.fused.offset + localIdx] : null;
 
       dom.probeIQQA.textContent = `iQQA: ${formatLabelText(q)}`;
       dom.probeFused.textContent = `融合: ${formatLabelText(f)}`;
@@ -2654,16 +2948,17 @@
 
     /* 自动适窗（基于当前切片非空气像素 2%~98% 分位数） */
     function applyAutoWindow() {
-      const ct = state.volumes.ct;
-      if (!ct || !state.dims) return;
+      if (!state.dims) return;
+      const k = getPhysicalK();
+      const ctPlane = getSlicePlanes(k).ct;
+      if (!ctPlane) return;
 
       const { nx, ny } = state.dims;
       const sliceSize = nx * ny;
-      const k = getPhysicalK();
-      const base = k * sliceSize;
-      const data = ct.data;
-      const slope = ct.slope;
-      const inter = ct.inter;
+      const base = ctPlane.offset;
+      const data = ctPlane.data;
+      const slope = ctPlane.slope;
+      const inter = ctPlane.inter;
 
       // 优先收集非空气像素（HU > -500）
       const vals = [];
@@ -2722,8 +3017,47 @@
         const vol = await NiftiParser.parse(file, isMask);
 
         const prevRef = state.refVol;
-        const hadAlignedAny = Boolean(state.alignedMasks.iqqa || state.alignedMasks.fused);
-        const hadAlignedBoth = Boolean(state.alignedMasks.iqqa && state.alignedMasks.fused);
+        const hadAlignedAny = Boolean(state.alignedMasks.iqqa || state.alignedMasks.fused || (state.stream && (state.stream.roles.iqqa || state.stream.roles.fused)));
+        const hadAlignedBoth = Boolean((state.alignedMasks.iqqa || (state.stream && state.stream.roles.iqqa)) && (state.alignedMasks.fused || (state.stream && state.stream.roles.fused)));
+
+        // 若处于按层流式病例中且本地上传了替换文件，则注销对应角色的流式状态并按需补全另一侧完整掩码
+        if (state.stream) {
+          if (role === 'ct') {
+            state.stream.roles.ct = false;
+            if (vol.nx !== state.stream.meta.nx || vol.ny !== state.stream.meta.ny || vol.nz !== state.stream.meta.nz) {
+              state.stream.abortCtrl.abort();
+              state.stream = null;
+            }
+          } else {
+            const otherRole = role === 'iqqa' ? 'fused' : 'iqqa';
+            state.stream.roles[role] = false;
+            if (state.stream.roles[otherRole] && !state.volumes[otherRole]) {
+              // 自动拉取另一侧服务器掩码（30~300 KB），确保混搭对比的差异排序与热力条精准无误
+              try {
+                const meta = state.stream.caseItem.files[otherRole];
+                let blob = await CaseCache.getBlob(meta.url);
+                if (!blob) {
+                  const resp = await fetch(meta.url, { credentials: 'same-origin' });
+                  if (resp.ok) {
+                    blob = await resp.blob();
+                    await CaseCache.setBlob(meta.url, blob);
+                  }
+                }
+                if (blob) {
+                  const otherFile = new File([blob], `${state.stream.caseId}_${otherRole}.nii.gz`, { type: 'application/gzip' });
+                  state.volumes[otherRole] = await NiftiParser.parse(otherFile, true);
+                  state.stream.roles[otherRole] = false;
+                }
+              } catch (e) {
+                console.warn('Complement mask fetch failed:', e);
+              }
+            }
+          }
+          if (state.stream && !state.stream.roles.ct && !state.stream.roles.iqqa && !state.stream.roles.fused) {
+            state.stream.abortCtrl.abort();
+            state.stream = null;
+          }
+        }
 
         state.volumes[role] = vol;
         btn.classList.remove('loading');
@@ -2766,14 +3100,14 @@
         }
 
         // 更新按钮可用状态
-        dom.btnAutowin.disabled = !state.volumes.ct;
+        dom.btnAutowin.disabled = !(state.volumes.ct || (state.stream && state.stream.roles.ct));
         dom.btnResetView.disabled = !state.dims;
 
         // 重算差异热力图与 ROI
         recomputeDiffHeatmap();
 
-        const hasAlignedAnyNow = Boolean(state.alignedMasks.iqqa || state.alignedMasks.fused);
-        const hasAlignedBothNow = Boolean(state.alignedMasks.iqqa && state.alignedMasks.fused);
+        const hasAlignedAnyNow = Boolean(state.alignedMasks.iqqa || state.alignedMasks.fused || (state.stream && (state.stream.roles.iqqa || state.stream.roles.fused)));
+        const hasAlignedBothNow = Boolean((state.alignedMasks.iqqa || (state.stream && state.stream.roles.iqqa)) && (state.alignedMasks.fused || (state.stream && state.stream.roles.fused)));
 
         if (hasAlignedAnyNow) {
           state.roiBounds = computeSegmentationROI(false);
@@ -3159,6 +3493,96 @@
       return { on, off, emit };
     })();
 
+    /* 按层按需流式打开服务器病例（秒级出图 + 完整差异排序与热力条） */
+    async function loadStreamedCase(caseItem, onBytes) {
+      if (!caseItem || !caseItem.streamMeta) {
+        throw new Error('该病例暂不支持按层流式加载');
+      }
+      hideError();
+
+      const resp = await fetch(caseItem.streamMeta, { credentials: 'same-origin', cache: 'no-cache' });
+      if (!resp.ok) throw new Error(`读取病例元信息失败 HTTP ${resp.status}`);
+      const meta = await resp.json();
+
+      if (state.stream && state.stream.abortCtrl) {
+        state.stream.abortCtrl.abort();
+      }
+
+      const headerVol = {
+        name: `${caseItem.id}_ct.nii.gz`,
+        nx: meta.nx,
+        ny: meta.ny,
+        nz: meta.nz,
+        pixdim: meta.pixdim,
+        affine: meta.affine,
+        slope: 1,
+        inter: 0,
+        isStreamHeader: true,
+      };
+
+      state.volumes.ct = null;
+      state.volumes.iqqa = null;
+      state.volumes.fused = null;
+      state.alignedMasks.iqqa = null;
+      state.alignedMasks.fused = null;
+
+      const stream = {
+        caseId: caseItem.id,
+        caseItem,
+        meta,
+        roles: { ct: true, iqqa: true, fused: true },
+        cache: new Map(),
+        inflight: new Map(),
+        abortCtrl: new AbortController(),
+      };
+      state.stream = stream;
+
+      state.refVol = headerVol;
+      state.dims = { nx: meta.nx, ny: meta.ny, nz: meta.nz };
+      state.orient = OrientationMapper.build(headerVol);
+      initOffscreenBuffers(state.orient.imgW, state.orient.imgH);
+
+      state.ww = DEFAULT_WW;
+      state.wl = DEFAULT_WL;
+      dom.inputWW.value = DEFAULT_WW;
+      dom.inputWL.value = DEFAULT_WL;
+      state.zoom = 1.0;
+      state.panX = 0;
+      state.panY = 0;
+      state.isFocusedROI = false;
+      state.hoverUV = null;
+
+      const btnMap = { ct: dom.btnCt, iqqa: dom.btnIqqa, fused: dom.btnFused };
+      const lblMap = { ct: dom.lblCt, iqqa: dom.lblIqqa, fused: dom.lblFused };
+      const defaultLbl = { ct: '原始 CT', iqqa: 'iQQA 分割', fused: '融合分割' };
+      for (const r of ['ct', 'iqqa', 'fused']) {
+        btnMap[r].classList.remove('loading');
+        btnMap[r].classList.add('loaded');
+        lblMap[r].textContent = `${defaultLbl[r]}: ${caseItem.id}_${r}.nii.gz`;
+        btnMap[r].title = `${defaultLbl[r]} — ${caseItem.id}_${r}.nii.gz (${meta.nx}×${meta.ny}×${meta.nz})`;
+      }
+
+      dom.btnAutowin.disabled = false;
+      dom.btnResetView.disabled = false;
+
+      recomputeDiffHeatmap();
+      state.roiBounds = computeSegmentationROI(false);
+      dom.btnFocusRoi.disabled = !state.roiBounds;
+
+      const targetK = Number.isInteger(meta.peakDiffK) ? meta.peakDiffK : Math.floor(meta.nz / 2);
+      state.sliceIdx = physicalKToSliceIdx(targetK);
+      state.hasAutoJumpedOnDiff = true;
+
+      focusOnROI(false);
+      updateSliceCapsuleUI();
+      AppEvents.emit('volumeLoaded', { role: 'stream', caseId: caseItem.id, dims: state.dims });
+
+      try { localStorage.setItem('ct-viewer:lastCaseId', caseItem.id); } catch {}
+
+      await ensureStreamSlice(targetK, true, onBytes);
+      return meta;
+    }
+
     const AppAPI = {
       getState: () => state,
       getPhysicalK,
@@ -3167,6 +3591,7 @@
       getPhysicalZmmByK,
       setSlice,
       loadFile: (role, file) => handleFileUpload(role, file),
+      loadStreamedCase,
       setWindow(ww, wl) {
         if (Number.isFinite(ww) && ww >= 1) {
           state.ww = ww;
@@ -3435,88 +3860,17 @@
     window.SidebarManager = SidebarManager;
     window.AppAPI = AppAPI;
 
-    /* 注册内置侧边栏模块：服务器病例库（支持加载整套、单独加载单项、IndexedDB 本地缓存与取消下载） */
+    /* 注册内置侧边栏模块：服务器病例库（支持按层流式秒开、打开自动恢复上次病例、单独混搭本地文件与本地缓存） */
     (() => {
-      const CaseCache = (() => {
-        const DB_NAME = 'ct-viewer-case-cache';
-        const STORE = 'files';
-        let dbPromise = null;
-
-        function openDB() {
-          if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-          if (!dbPromise) {
-            dbPromise = new Promise((resolve) => {
-              try {
-                const req = indexedDB.open(DB_NAME, 1);
-                req.onupgradeneeded = () => {
-                  const db = req.result;
-                  if (!db.objectStoreNames.contains(STORE)) {
-                    db.createObjectStore(STORE);
-                  }
-                };
-                req.onsuccess = () => resolve(req.result);
-                req.onerror = () => resolve(null);
-              } catch {
-                resolve(null);
-              }
-            });
-          }
-          return dbPromise;
-        }
-
-        async function getBlob(key) {
-          const db = await openDB();
-          if (!db) return null;
-          return new Promise((resolve) => {
-            try {
-              const tx = db.transaction(STORE, 'readonly');
-              const req = tx.objectStore(STORE).get(key);
-              req.onsuccess = () => resolve(req.result || null);
-              req.onerror = () => resolve(null);
-            } catch {
-              resolve(null);
-            }
-          });
-        }
-
-        async function setBlob(key, blob) {
-          const db = await openDB();
-          if (!db) return;
-          return new Promise((resolve) => {
-            try {
-              const tx = db.transaction(STORE, 'readwrite');
-              tx.objectStore(STORE).put(blob, key);
-              tx.oncomplete = () => resolve();
-              tx.onerror = () => resolve();
-            } catch {
-              resolve();
-            }
-          });
-        }
-
-        async function hasAll(urls) {
-          const db = await openDB();
-          if (!db) return false;
-          const checks = await Promise.all(urls.map((u) => new Promise((resolve) => {
-            try {
-              const tx = db.transaction(STORE, 'readonly');
-              const req = tx.objectStore(STORE).getKey(u);
-              req.onsuccess = () => resolve(Boolean(req.result));
-              req.onerror = () => resolve(false);
-            } catch {
-              resolve(false);
-            }
-          })));
-          return checks.every(Boolean);
-        }
-
-        return { getBlob, setBlob, hasAll };
-      })();
-
       function formatMB(bytes) {
         return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
       }
 
+      function formatKB(bytes) {
+        return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+      }
+
+      const LAST_CASE_KEY = 'ct-viewer:lastCaseId';
       let manifestData = null;
       let abortCtrl = null;
       let isLoading = false;
@@ -3664,28 +4018,73 @@
             wrap.appendChild(singleRow);
             wrap.appendChild(progWrap);
 
+            // 恢复上次查看的病例编号
+            try {
+              const savedId = localStorage.getItem(LAST_CASE_KEY);
+              if (savedId && manifestData.cases.some((c) => c.id === savedId)) {
+                selectEl.value = savedId;
+              }
+            } catch {}
+
             const getSelectedCase = () =>
               manifestData.cases.find((c) => c.id === selectEl.value) || manifestData.cases[0];
 
             const refreshCaseMeta = async () => {
               const item = getSelectedCase();
               if (!item) return;
-              const urls = ['ct', 'iqqa', 'fused'].map((r) => item.files[r].url);
-              const cached = await CaseCache.hasAll(urls);
-              const mb = item.totalSize / (1024 * 1024);
-              sizeInfoEl.textContent = mb > 20 ? `约 ${mb.toFixed(1)} MB (较大)` : `共 ${mb.toFixed(1)} MB`;
-              cacheStateEl.textContent = cached ? '已缓存 · 秒开' : '未缓存';
-              cacheStateEl.className = cached ? 'case-lib-cache-hit' : '';
+              if (item.streamMeta) {
+                const avgTxt = item.avgSliceBytes ? `单层 ~${formatKB(item.avgSliceBytes)}` : '按层秒开';
+                sizeInfoEl.textContent = avgTxt;
+                const probeUrls = [
+                  `cases/${item.id}/slices/000.bin.gz`,
+                  item.files.ct.url,
+                ];
+                const st = api.getState();
+                const inMem = st.stream && st.stream.caseId === item.id && st.stream.cache.size > 0;
+                const cached = inMem || await CaseCache.hasAny(probeUrls);
+                cacheStateEl.textContent = cached ? '已缓存 · 秒开' : '流式秒开';
+                cacheStateEl.className = 'case-lib-cache-hit';
+              } else {
+                const urls = ['ct', 'iqqa', 'fused'].map((r) => item.files[r].url);
+                const cached = await CaseCache.hasAll(urls);
+                const mb = item.totalSize / (1024 * 1024);
+                sizeInfoEl.textContent = mb > 20 ? `约 ${mb.toFixed(1)} MB (较大)` : `共 ${mb.toFixed(1)} MB`;
+                cacheStateEl.textContent = cached ? '已缓存 · 秒开' : '未缓存';
+                cacheStateEl.className = cached ? 'case-lib-cache-hit' : '';
+              }
             };
 
-            const setBusy = (busy) => {
+            const setBusy = (busy, showCancel = true) => {
               isLoading = busy;
               selectEl.disabled = busy;
               loadAllBtn.disabled = busy;
               for (const role of ['ct', 'iqqa', 'fused']) {
                 singleBtns[role].disabled = busy;
               }
-              cancelBtn.classList.toggle('visible', busy);
+              cancelBtn.classList.toggle('visible', busy && showCancel);
+            };
+
+            const loadAllStreamed = async (item) => {
+              if (isLoading) return;
+              setBusy(true, false);
+              progWrap.classList.add('visible');
+              barFill.style.width = '18%';
+              statusEl.textContent = `加载索引 ${item.id}…`;
+              try {
+                await api.loadStreamedCase(item, (received, expected, fromCache) => {
+                  const pct = expected > 0 ? Math.min(99, Math.max(20, Math.round((received / expected) * 100))) : 75;
+                  barFill.style.width = `${pct}%`;
+                  statusEl.textContent = `${fromCache ? '读取缓存' : '加载当前层'} ${formatKB(received)}…`;
+                });
+                barFill.style.width = '100%';
+                statusEl.textContent = `已加载 ${item.label || item.id}（按层秒开）`;
+                await refreshCaseMeta();
+              } catch (err) {
+                statusEl.textContent = `加载失败：${err && err.message ? err.message : '网络错误'}`;
+                barFill.style.width = '0%';
+              } finally {
+                setBusy(false, false);
+              }
             };
 
             const loadRoles = async (roles) => {
@@ -3693,8 +4092,13 @@
               const item = getSelectedCase();
               if (!item) return;
 
+              if (roles.length === 3 && item.streamMeta) {
+                await loadAllStreamed(item);
+                return;
+              }
+
               abortCtrl = new AbortController();
-              setBusy(true);
+              setBusy(true, true);
               progWrap.classList.add('visible');
 
               const totalBytes = roles.reduce((acc, r) => acc + (item.files[r].size || 0), 0);
@@ -3719,6 +4123,7 @@
                   const file = new File([blob], `${item.id}_${role}.nii.gz`, { type: 'application/gzip' });
                   await api.loadFile(role, file);
                 }
+                try { localStorage.setItem(LAST_CASE_KEY, item.id); } catch {}
                 barFill.style.width = '100%';
                 statusEl.textContent = `已加载 ${item.label || item.id}`;
                 await refreshCaseMeta();
@@ -3731,7 +4136,7 @@
                 }
               } finally {
                 abortCtrl = null;
-                setBusy(false);
+                setBusy(false, false);
               }
             };
 
@@ -3744,7 +4149,13 @@
               singleBtns[role].addEventListener('click', () => loadRoles([role]));
             }
 
-            refreshCaseMeta();
+            await refreshCaseMeta();
+
+            // 打开网页后若尚未手动加载本地文件，立即自动加载上次查看病例（支持按层秒开）
+            const initialItem = getSelectedCase();
+            if (initialItem && initialItem.streamMeta && !api.getState().dims) {
+              loadAllStreamed(initialItem);
+            }
           }
 
           initLibrary();
@@ -3772,10 +4183,26 @@
 
       function computeRanking(api) {
         const st = api.getState();
+        const dims = st.dims;
+        if (!dims) return null;
+
+        if (st.stream && st.stream.roles.iqqa && st.stream.roles.fused && !st.alignedMasks.iqqa && !st.alignedMasks.fused) {
+          const arr = st.stream.meta.diffByLabel[String(selectedTarget)];
+          if (!arr) return null;
+          const items = [];
+          for (let k = 0; k < dims.nz; k++) {
+            const count = arr[k] || 0;
+            if (count > 0) {
+              items.push({ k, zMm: api.getPhysicalZmmByK(k), count });
+            }
+          }
+          items.sort((a, b) => (b.count - a.count) || (a.k - b.k));
+          return items;
+        }
+
         const qData = st.alignedMasks.iqqa;
         const fData = st.alignedMasks.fused;
-        const dims = st.dims;
-        if (!qData || !fData || !dims) return null;
+        if (!qData || !fData) return null;
 
         const { nx, ny, nz } = dims;
         const sliceSize = nx * ny;
