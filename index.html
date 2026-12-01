@@ -1162,6 +1162,20 @@
       background: #1b222b;
     }
 
+    @keyframes slice-capsule-pulse {
+      0%, 100% {
+        box-shadow: 0 0 0 1px rgba(79, 209, 197, 0.25), 0 2px 8px rgba(0, 0, 0, 0.55);
+      }
+      50% {
+        box-shadow: 0 0 0 2px rgba(79, 209, 197, 0.52), 0 2px 12px rgba(79, 209, 197, 0.18);
+      }
+    }
+
+    .slice-capsule.loading-slice {
+      border-color: var(--c-accent);
+      animation: slice-capsule-pulse 0.9s ease-in-out infinite;
+    }
+
     /* ================= 第四行：底部仪器控制台 ================= */
     .bottom-bar {
       display: flex;
@@ -2231,110 +2245,388 @@
       return { ct: ctPlane, iqqa: qPlane, fused: fPlane, needsStream };
     }
 
-    function getStreamSliceUrl(stream, k) {
+    function getStreamSliceUrl(stream, k, tier = 'full') {
       const kStr = String(k).padStart(3, '0');
+      if (tier === 'fast' && stream.meta.fastSlicePattern) {
+        return stream.meta.fastSlicePattern.replace('{k}', kStr);
+      }
       return stream.meta.slicePattern.replace('{k}', kStr);
     }
 
-    async function fetchStreamSlice(stream, k, onBytes) {
-      if (stream.cache.has(k)) return stream.cache.get(k);
-      if (stream.inflight.has(k)) return stream.inflight.get(k);
+    function abortStreamAll(stream) {
+      if (!stream) return;
+      if (stream.activeDebounceTimer) {
+        clearTimeout(stream.activeDebounceTimer);
+        stream.activeDebounceTimer = null;
+      }
+      if (stream.prefetchTimer) {
+        clearTimeout(stream.prefetchTimer);
+        stream.prefetchTimer = null;
+      }
+      if (stream.prefetchAbortCtrl) {
+        stream.prefetchAbortCtrl.abort();
+        stream.prefetchAbortCtrl = null;
+      }
+      if (stream.activeAbortCtrl) {
+        stream.activeAbortCtrl.abort();
+        stream.activeAbortCtrl = null;
+      }
+      if (stream.caseAbortCtrl) {
+        stream.caseAbortCtrl.abort();
+      }
+      if (typeof dom !== 'undefined' && dom.sliceCapsule) {
+        dom.sliceCapsule.classList.remove('loading-slice');
+      }
+    }
 
-      const url = getStreamSliceUrl(stream, k);
-      const task = (async () => {
-        let gzBuf = null;
-        const cachedBlob = await CaseCache.getBlob(url);
-        if (cachedBlob) {
-          gzBuf = await cachedBlob.arrayBuffer();
-          if (onBytes) onBytes(gzBuf.byteLength, gzBuf.byteLength, true);
-        } else {
-          const resp = await fetch(url, { credentials: 'same-origin', signal: stream.abortCtrl.signal });
-          if (!resp.ok) throw new Error(`切片加载失败 HTTP ${resp.status}`);
-          const expected = Number(resp.headers.get('content-length')) || stream.caseItem.avgSliceBytes || 0;
-          if (resp.body && resp.body.getReader && onBytes) {
-            const reader = resp.body.getReader();
-            const chunks = [];
-            let received = 0;
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              chunks.push(value);
-              received += value.byteLength;
-              onBytes(received, expected || received, false);
-            }
-            const blob = new Blob(chunks, { type: 'application/gzip' });
-            await CaseCache.setBlob(url, blob);
-            gzBuf = await blob.arrayBuffer();
+    function decodeFastStreamSlice(rawBuf, nx, ny) {
+      const dv = new DataView(rawBuf, 0, 16);
+      const magic = dv.getUint16(0, true);
+      const ver = dv.getUint16(2, true);
+      if (magic !== 0x4653 || ver !== 2) {
+        throw new Error(`不支持的快速切片格式 v${ver}`);
+      }
+      const bgW = dv.getUint16(4, true);
+      const bgH = dv.getUint16(6, true);
+      const minHU = dv.getInt16(8, true);
+      const stepHU = dv.getUint16(10, true);
+      const flags = dv.getUint16(12, true);
+
+      const bgPx = bgW * bgH;
+      const pred = new Uint8Array(rawBuf, 16, bgPx);
+      const bgQ = new Uint8Array(bgPx);
+      const bgHu = new Int16Array(bgPx);
+
+      if (flags & 1) {
+        for (let y = 0; y < bgH; y++) {
+          const row = y * bgW;
+          const upRow = (y - 1) * bgW;
+          for (let x = 0; x < bgW; x++) {
+            const left = x > 0 ? bgQ[row + x - 1] : 0;
+            const up = y > 0 ? bgQ[upRow + x] : 0;
+            const q = (pred[row + x] + ((left + up) >> 1)) & 0xFF;
+            bgQ[row + x] = q;
+            bgHu[row + x] = minHU + q * stepHU;
+          }
+        }
+      } else {
+        for (let p = 0; p < bgPx; p++) {
+          bgHu[p] = minHU + pred[p] * stepHU;
+        }
+      }
+
+      const ct = new Int16Array(nx * ny);
+      const ix0 = new Int32Array(nx);
+      const ix1 = new Int32Array(nx);
+      const wx = new Float32Array(nx);
+      const scaleX = bgW / nx;
+      const maxBX = bgW - 1;
+      for (let i = 0; i < nx; i++) {
+        const sx = Math.max(0, Math.min(maxBX, (i + 0.5) * scaleX - 0.5));
+        const x0 = Math.floor(sx);
+        const x1 = x0 < maxBX ? x0 + 1 : maxBX;
+        ix0[i] = x0;
+        ix1[i] = x1;
+        wx[i] = sx - x0;
+      }
+
+      const scaleY = bgH / ny;
+      const maxBY = bgH - 1;
+      for (let j = 0; j < ny; j++) {
+        const sy = Math.max(0, Math.min(maxBY, (j + 0.5) * scaleY - 0.5));
+        const y0 = Math.floor(sy);
+        const y1 = y0 < maxBY ? y0 + 1 : maxBY;
+        const wy = sy - y0;
+        const invWy = 1 - wy;
+        const r0 = y0 * bgW;
+        const r1 = y1 * bgW;
+        const dstRow = j * nx;
+        for (let i = 0; i < nx; i++) {
+          const x0 = ix0[i];
+          const x1 = ix1[i];
+          const fwx = wx[i];
+          const invWx = 1 - fwx;
+          const v00 = bgHu[r0 + x0];
+          const v10 = bgHu[r0 + x1];
+          const v01 = bgHu[r1 + x0];
+          const v11 = bgHu[r1 + x1];
+          const top = v00 * invWx + v10 * fwx;
+          const bot = v01 * invWx + v11 * fwx;
+          ct[dstRow + i] = Math.round(top * invWy + bot * wy);
+        }
+      }
+
+      const maskOff = 16 + bgPx;
+      const pxCount = nx * ny;
+      const iqqa = new Uint8Array(rawBuf, maskOff, pxCount);
+      const fused = new Uint8Array(rawBuf, maskOff + pxCount, pxCount);
+      return { ct, iqqa, fused, isFullRes: false };
+    }
+
+    function decodeFullStreamSlice(rawBuf, nx, ny) {
+      const pxCount = nx * ny;
+      return {
+        ct: new Int16Array(rawBuf, 0, pxCount),
+        iqqa: new Uint8Array(rawBuf, pxCount * 2, pxCount),
+        fused: new Uint8Array(rawBuf, pxCount * 3, pxCount),
+        isFullRes: true,
+      };
+    }
+
+    async function fetchStreamSlice(stream, k, opts = {}) {
+      const { tier = 'auto', signal, onBytes } = opts;
+      const hasFast = Boolean(stream.meta.fastSlicePattern);
+      const cachedMem = stream.cache.get(k);
+
+      if (tier === 'full' && cachedMem && cachedMem.isFullRes) return cachedMem;
+      if ((tier === 'auto' || tier === 'fast') && cachedMem) return cachedMem;
+
+      const fullUrl = getStreamSliceUrl(stream, k, 'full');
+      const fastUrl = hasFast ? getStreamSliceUrl(stream, k, 'fast') : null;
+
+      let effTier = tier;
+      let preloadedGzBuf = null;
+      let preloadedFromFull = false;
+
+      if (tier === 'auto') {
+        const cachedFullBlob = await CaseCache.getBlob(fullUrl);
+        if (cachedFullBlob) {
+          preloadedGzBuf = await cachedFullBlob.arrayBuffer();
+          preloadedFromFull = true;
+          effTier = 'full';
+          if (onBytes) onBytes(preloadedGzBuf.byteLength, preloadedGzBuf.byteLength, true);
+        } else if (fastUrl) {
+          const cachedFastBlob = await CaseCache.getBlob(fastUrl);
+          if (cachedFastBlob) {
+            preloadedGzBuf = await cachedFastBlob.arrayBuffer();
+            effTier = 'fast';
+            if (onBytes) onBytes(preloadedGzBuf.byteLength, preloadedGzBuf.byteLength, true);
           } else {
-            const blob = await resp.blob();
-            await CaseCache.setBlob(url, blob);
-            gzBuf = await blob.arrayBuffer();
-            if (onBytes) onBytes(gzBuf.byteLength, gzBuf.byteLength, false);
+            effTier = 'fast';
+          }
+        } else {
+          effTier = 'full';
+        }
+      } else {
+        effTier = (tier === 'fast' && hasFast) ? 'fast' : 'full';
+      }
+
+      const inflightKey = `${effTier}:${k}`;
+      if (stream.inflight.has(inflightKey)) {
+        return stream.inflight.get(inflightKey).promise;
+      }
+
+      const url = effTier === 'fast' ? fastUrl : fullUrl;
+      const promise = (async () => {
+        let gzBuf = preloadedGzBuf;
+        if (!gzBuf) {
+          const cachedBlob = await CaseCache.getBlob(url);
+          if (cachedBlob) {
+            gzBuf = await cachedBlob.arrayBuffer();
+            if (onBytes) onBytes(gzBuf.byteLength, gzBuf.byteLength, true);
+          } else {
+            const resp = await fetch(url, { credentials: 'same-origin', signal });
+            if (!resp.ok) throw new Error(`切片加载失败 HTTP ${resp.status}`);
+            const fallbackBytes = effTier === 'fast'
+              ? (stream.caseItem.avgFastSliceBytes || stream.meta.avgFastSliceBytes || 0)
+              : (stream.caseItem.avgSliceBytes || 0);
+            const expected = Number(resp.headers.get('content-length')) || fallbackBytes;
+            if (resp.body && resp.body.getReader && onBytes) {
+              const reader = resp.body.getReader();
+              const chunks = [];
+              let received = 0;
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                chunks.push(value);
+                received += value.byteLength;
+                onBytes(received, expected || received, false);
+              }
+              const blob = new Blob(chunks, { type: 'application/gzip' });
+              await CaseCache.setBlob(url, blob);
+              gzBuf = await blob.arrayBuffer();
+            } else {
+              const blob = await resp.blob();
+              await CaseCache.setBlob(url, blob);
+              gzBuf = await blob.arrayBuffer();
+              if (onBytes) onBytes(gzBuf.byteLength, gzBuf.byteLength, false);
+            }
           }
         }
 
         const rawBuf = await decompressGzipBuffer(gzBuf);
-        const pxCount = stream.meta.nx * stream.meta.ny;
-        const planes = {
-          ct: new Int16Array(rawBuf, 0, pxCount),
-          iqqa: new Uint8Array(rawBuf, pxCount * 2, pxCount),
-          fused: new Uint8Array(rawBuf, pxCount * 3, pxCount),
-        };
-        stream.cache.set(k, planes);
-        return planes;
+        const { nx, ny } = stream.meta;
+        const planes = (effTier === 'fast' && !preloadedFromFull)
+          ? decodeFastStreamSlice(rawBuf, nx, ny)
+          : decodeFullStreamSlice(rawBuf, nx, ny);
+
+        const existing = stream.cache.get(k);
+        if (!existing || !existing.isFullRes || planes.isFullRes) {
+          stream.cache.set(k, planes);
+        }
+        return stream.cache.get(k);
       })();
 
-      stream.inflight.set(k, task);
+      stream.inflight.set(inflightKey, { promise, tier: effTier, k });
       try {
-        return await task;
+        return await promise;
       } finally {
-        stream.inflight.delete(k);
+        stream.inflight.delete(inflightKey);
       }
     }
 
-    function prefetchNeighborSlices(stream, centerK) {
-      if (!stream || state.stream !== stream || stream.abortCtrl.signal.aborted) return;
+    function schedulePrefetch(stream, centerK, prioritizeFullCurrent = false) {
+      if (!stream || state.stream !== stream || stream.caseAbortCtrl.signal.aborted) return;
+      if (stream.prefetchTimer) {
+        clearTimeout(stream.prefetchTimer);
+        stream.prefetchTimer = null;
+      }
+      if (stream.prefetchAbortCtrl) {
+        stream.prefetchAbortCtrl.abort();
+        stream.prefetchAbortCtrl = null;
+      }
+
       const nz = stream.meta.nz;
-      const offsets = [1, -1, 2, -2, 3, -3];
+      const hasFast = Boolean(stream.meta.fastSlicePattern);
+      const fastTier = hasFast ? 'fast' : 'full';
       const queue = [];
-      for (const d of offsets) {
-        const nk = centerK + d;
-        if (nk >= 0 && nk < nz && !stream.cache.has(nk) && !stream.inflight.has(nk)) {
-          queue.push(nk);
+      const seen = new Set();
+      const enqueue = (k, tier) => {
+        if (k < 0 || k >= nz) return;
+        const existing = stream.cache.get(k);
+        if (tier === 'full') {
+          if (existing && existing.isFullRes) return;
+        } else if (existing) {
+          return;
+        }
+        const tag = `${tier}:${k}`;
+        if (seen.has(tag)) return;
+        seen.add(tag);
+        queue.push({ k, tier });
+      };
+
+      if (prioritizeFullCurrent && hasFast) {
+        enqueue(centerK, 'full');
+      }
+
+      // 1. 优先预取紧邻滚动切片，保证滚轮微调 0 ms 响应
+      for (const d of [1, -1, 2, -2, 3, -3]) {
+        enqueue(centerK + d, fastTier);
+      }
+
+      // 2. 预取差异排名靠前的 Top-20 切片，保证点击定位榜单秒切
+      if (Array.isArray(stream.topDiffKs)) {
+        for (const dk of stream.topDiffKs) {
+          enqueue(dk, fastTier);
         }
       }
+
+      // 3. 空闲时将当前切片静默升级至 512x512 无损全分辨率
+      if (!prioritizeFullCurrent && hasFast) {
+        enqueue(centerK, 'full');
+      }
+
+      // 4. 更宽邻域预取
+      for (const d of [4, -4, 5, -5, 6, -6, 7, -7, 8, -8]) {
+        enqueue(centerK + d, fastTier);
+      }
+
       if (queue.length === 0) return;
 
-      (async () => {
-        for (const nk of queue) {
-          if (state.stream !== stream || stream.abortCtrl.signal.aborted) return;
-          try {
-            await fetchStreamSlice(stream, nk);
-            AppEvents.emit('streamSliceCached', { caseId: stream.caseId, k: nk });
-          } catch {
-            return;
+      const delayMs = prioritizeFullCurrent ? 80 : 180;
+      stream.prefetchTimer = setTimeout(() => {
+        stream.prefetchTimer = null;
+        if (state.stream !== stream || stream.caseAbortCtrl.signal.aborted) return;
+        const ctrl = new AbortController();
+        stream.prefetchAbortCtrl = ctrl;
+
+        (async () => {
+          for (const task of queue) {
+            if (state.stream !== stream || ctrl.signal.aborted || stream.caseAbortCtrl.signal.aborted) return;
+            if (task.tier === 'full') {
+              const cur = stream.cache.get(task.k);
+              if (cur && cur.isFullRes) continue;
+            } else if (stream.cache.has(task.k)) {
+              continue;
+            }
+            try {
+              await fetchStreamSlice(stream, task.k, { tier: task.tier, signal: ctrl.signal });
+              if (state.stream !== stream || ctrl.signal.aborted) return;
+              AppEvents.emit('streamSliceCached', { caseId: stream.caseId, k: task.k, tier: task.tier });
+              if (task.tier === 'full' && getPhysicalK() === task.k) {
+                rebuildOffscreenSlices();
+                renderAllViewports();
+                updateProbeReadout();
+              }
+            } catch (err) {
+              if (err && err.name === 'AbortError') return;
+              return;
+            }
           }
-        }
-      })();
+        })();
+      }, delayMs);
     }
 
     async function ensureStreamSlice(k, isCurrent = true, onBytes) {
       const stream = state.stream;
-      if (!stream) return;
-      try {
-        await fetchStreamSlice(stream, k, onBytes);
-        if (state.stream !== stream) return;
+      if (!stream || stream.caseAbortCtrl.signal.aborted) return;
+
+      if (stream.cache.has(k)) {
         if (isCurrent && getPhysicalK() === k) {
+          dom.sliceCapsule.classList.remove('loading-slice');
           rebuildOffscreenSlices();
           renderAllViewports();
           updateProbeReadout();
+          schedulePrefetch(stream, k);
         }
-        if (isCurrent) {
-          prefetchNeighborSlices(stream, k);
+        return;
+      }
+
+      // 立即中止无关后台预取，释放 100% 带宽给当前用户请求切片；
+      // 若后台恰好正在拉取同一层 k，则直接复用该请求。
+      if (stream.prefetchTimer) {
+        clearTimeout(stream.prefetchTimer);
+        stream.prefetchTimer = null;
+      }
+      const alreadyFetchingSame = stream.inflight.has(`fast:${k}`) || stream.inflight.has(`full:${k}`);
+      if (stream.prefetchAbortCtrl && !alreadyFetchingSame) {
+        stream.prefetchAbortCtrl.abort();
+        stream.prefetchAbortCtrl = null;
+      }
+
+      if (stream.activeAbortCtrl && stream.activeK !== k) {
+        stream.activeAbortCtrl.abort();
+      }
+      const activeCtrl = new AbortController();
+      stream.activeAbortCtrl = activeCtrl;
+      stream.activeK = k;
+      if (isCurrent) {
+        dom.sliceCapsule.classList.add('loading-slice');
+      }
+
+      try {
+        await fetchStreamSlice(stream, k, { tier: 'auto', signal: activeCtrl.signal, onBytes });
+        if (state.stream !== stream) return;
+        if (isCurrent && getPhysicalK() === k) {
+          dom.sliceCapsule.classList.remove('loading-slice');
+          rebuildOffscreenSlices();
+          renderAllViewports();
+          updateProbeReadout();
+          schedulePrefetch(stream, k, !state.isFocusedROI);
         }
       } catch (err) {
-        if (err && err.name === 'AbortError') return;
+        if (err && err.name === 'AbortError') {
+          if (state.stream === stream && getPhysicalK() !== k) return;
+          return;
+        }
+        if (state.stream === stream && getPhysicalK() === k) {
+          dom.sliceCapsule.classList.remove('loading-slice');
+        }
         console.error(err);
+      } finally {
+        if (stream.activeAbortCtrl === activeCtrl) {
+          stream.activeAbortCtrl = null;
+        }
       }
     }
 
@@ -2477,9 +2769,41 @@
       const planes = getSlicePlanes(k);
 
       if (planes.needsStream) {
-        ensureStreamSlice(k, true);
+        const stream = state.stream;
+        if (stream.activeDebounceTimer) {
+          clearTimeout(stream.activeDebounceTimer);
+          stream.activeDebounceTimer = null;
+        }
+        dom.sliceCapsule.classList.add('loading-slice');
+        const now = performance.now();
+        const dt = now - (stream.lastSwitchTs || 0);
+        stream.lastSwitchTs = now;
+        if (dt > 110) {
+          ensureStreamSlice(k, true);
+        } else {
+          stream.activeDebounceTimer = setTimeout(() => {
+            stream.activeDebounceTimer = null;
+            if (state.stream === stream && getPhysicalK() === k) {
+              ensureStreamSlice(k, true);
+            }
+          }, 65);
+        }
         // 若当前层尚未下载完成，保留上一帧避免切层闪烁黑屏
         return;
+      }
+
+      dom.sliceCapsule.classList.remove('loading-slice');
+      if (state.stream && state.stream.activeK !== k) {
+        if (state.stream.activeDebounceTimer) {
+          clearTimeout(state.stream.activeDebounceTimer);
+          state.stream.activeDebounceTimer = null;
+        }
+        if (state.stream.activeAbortCtrl) {
+          state.stream.activeAbortCtrl.abort();
+          state.stream.activeAbortCtrl = null;
+        }
+        state.stream.activeK = k;
+        schedulePrefetch(state.stream, k, !state.isFocusedROI);
       }
 
       const totalPx = imgW * imgH;
@@ -3025,7 +3349,7 @@
           if (role === 'ct') {
             state.stream.roles.ct = false;
             if (vol.nx !== state.stream.meta.nx || vol.ny !== state.stream.meta.ny || vol.nz !== state.stream.meta.nz) {
-              state.stream.abortCtrl.abort();
+              abortStreamAll(state.stream);
               state.stream = null;
             }
           } else {
@@ -3054,7 +3378,7 @@
             }
           }
           if (state.stream && !state.stream.roles.ct && !state.stream.roles.iqqa && !state.stream.roles.fused) {
-            state.stream.abortCtrl.abort();
+            abortStreamAll(state.stream);
             state.stream = null;
           }
         }
@@ -3454,6 +3778,16 @@
         }
       });
 
+      AppEvents.on('viewChanged', (payload) => {
+        if (payload && !payload.isFocusedROI && state.stream && state.stream.meta.fastSlicePattern && state.dims) {
+          const k = getPhysicalK();
+          const cur = state.stream.cache.get(k);
+          if (cur && !cur.isFullRes) {
+            schedulePrefetch(state.stream, k, true);
+          }
+        }
+      });
+
       // 窗口与工作区尺寸变化自适应重绘（含侧边栏展开/收起/调宽时的三联图像同步缩放）
       const resizeObserver = new ResizeObserver(() => {
         renderAllViewports();
@@ -3504,8 +3838,8 @@
       if (!resp.ok) throw new Error(`读取病例元信息失败 HTTP ${resp.status}`);
       const meta = await resp.json();
 
-      if (state.stream && state.stream.abortCtrl) {
-        state.stream.abortCtrl.abort();
+      if (state.stream) {
+        abortStreamAll(state.stream);
       }
 
       const headerVol = {
@@ -3526,6 +3860,21 @@
       state.alignedMasks.iqqa = null;
       state.alignedMasks.fused = null;
 
+      const topDiffKs = [];
+      if (meta.diffByLabel && Array.isArray(meta.diffByLabel.all)) {
+        const pairs = [];
+        for (let i = 0; i < meta.nz; i++) {
+          const c = meta.diffByLabel.all[i] || 0;
+          if (c > 0) pairs.push([i, c]);
+        }
+        pairs.sort((a, b) => (b[1] - a[1]) || (a[0] - b[0]));
+        for (let i = 0; i < Math.min(20, pairs.length); i++) {
+          topDiffKs.push(pairs[i][0]);
+        }
+      }
+
+      const targetK = Number.isInteger(meta.peakDiffK) ? meta.peakDiffK : Math.floor(meta.nz / 2);
+
       const stream = {
         caseId: caseItem.id,
         caseItem,
@@ -3533,7 +3882,14 @@
         roles: { ct: true, iqqa: true, fused: true },
         cache: new Map(),
         inflight: new Map(),
-        abortCtrl: new AbortController(),
+        caseAbortCtrl: new AbortController(),
+        activeAbortCtrl: null,
+        activeK: targetK,
+        prefetchAbortCtrl: null,
+        prefetchTimer: null,
+        activeDebounceTimer: null,
+        lastSwitchTs: 0,
+        topDiffKs,
       };
       state.stream = stream;
 
@@ -3569,7 +3925,6 @@
       state.roiBounds = computeSegmentationROI(false);
       dom.btnFocusRoi.disabled = !state.roiBounds;
 
-      const targetK = Number.isInteger(meta.peakDiffK) ? meta.peakDiffK : Math.floor(meta.nz / 2);
       state.sliceIdx = physicalKToSliceIdx(targetK);
       state.hasAutoJumpedOnDiff = true;
 
@@ -4033,9 +4388,11 @@
               const item = getSelectedCase();
               if (!item) return;
               if (item.streamMeta) {
-                const avgTxt = item.avgSliceBytes ? `单层 ~${formatKB(item.avgSliceBytes)}` : '按层秒开';
+                const displayBytes = item.avgFastSliceBytes || item.avgSliceBytes;
+                const avgTxt = displayBytes ? `单层 ~${formatKB(displayBytes)}` : '按层秒开';
                 sizeInfoEl.textContent = avgTxt;
                 const probeUrls = [
+                  `cases/${item.id}/slices_fast/000.bin.gz`,
                   `cases/${item.id}/slices/000.bin.gz`,
                   item.files.ct.url,
                 ];
