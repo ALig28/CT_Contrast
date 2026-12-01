@@ -487,23 +487,42 @@
     .sidebar-body {
       flex: 1 1 auto;
       min-height: 0;
-      overflow-y: auto;
-      overflow-x: hidden;
+      overflow: hidden;
       display: flex;
       flex-direction: column;
-      scrollbar-width: thin;
-      scrollbar-color: #2d3340 transparent;
     }
 
     .sidebar-panels {
+      flex: 1 1 auto;
+      min-height: 0;
       display: flex;
       flex-direction: column;
     }
 
     /* 扁平无嵌盒设计：以 1px 分隔线区分功能区，无卡片套卡片 */
     .sidebar-section {
+      flex: 0 0 auto;
       border-bottom: 1px solid var(--hairline);
       overflow: hidden;
+    }
+
+    .sidebar-section[data-panel-id="diff-ranker"] {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      border-bottom: none;
+    }
+
+    .sidebar-section[data-panel-id="diff-ranker"].collapsed {
+      flex: 0 0 auto;
+    }
+
+    .sidebar-section[data-panel-id="diff-ranker"] .sidebar-section-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
     }
 
     .sidebar-section-header {
@@ -691,12 +710,214 @@
     }
 
     .diff-rank-list {
+      flex: 1 1 auto;
+      min-height: 0;
       display: flex;
       flex-direction: column;
-      max-height: calc(100vh - 208px);
       overflow-y: auto;
       scrollbar-width: thin;
       scrollbar-color: #2d3340 transparent;
+    }
+
+    /* 扩展模块：服务器病例库 */
+    .case-lib-body {
+      padding: 10px 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .case-lib-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .case-lib-select {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 30px;
+      padding: 0 8px;
+      border-radius: 4px;
+      background: var(--bg-surface);
+      border: 1px solid var(--hairline-strong);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      font-size: var(--text-body);
+      cursor: pointer;
+      outline: none;
+      transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+    }
+
+    .case-lib-select:hover,
+    .case-lib-select:focus {
+      border-color: var(--c-accent-line);
+      background: var(--bg-surface-hover);
+    }
+
+    .case-lib-select option {
+      background: #161920;
+      color: var(--text-primary);
+    }
+
+    .case-lib-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: var(--text-body);
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+    }
+
+    .case-lib-cache-hit {
+      color: var(--c-loaded);
+    }
+
+    .case-lib-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .case-lib-load-btn {
+      flex: 1 1 auto;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 5px;
+      background: var(--c-accent-dim);
+      border: 1px solid var(--c-accent-line);
+      color: var(--c-accent);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+    }
+
+    .case-lib-load-btn:hover:not(:disabled) {
+      background: rgba(79, 209, 197, 0.24);
+      border-color: var(--c-accent);
+    }
+
+    .case-lib-load-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .case-lib-cancel-btn {
+      flex: 0 0 auto;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 5px;
+      background: var(--bg-surface);
+      border: 1px solid var(--hairline-strong);
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      cursor: pointer;
+      display: none;
+      transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+
+    .case-lib-cancel-btn.visible {
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .case-lib-cancel-btn:hover {
+      background: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+
+    .case-lib-single-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .case-lib-single-label {
+      color: var(--text-muted);
+      font-size: var(--text-body);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .case-lib-single-strip {
+      flex: 1 1 auto;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      height: 28px;
+      border-radius: 4px;
+      background: var(--bg-track);
+      border: 1px solid var(--hairline);
+      overflow: hidden;
+    }
+
+    .case-lib-single-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      cursor: pointer;
+      transition: background-color 130ms var(--ease-out), color 130ms var(--ease-out);
+    }
+
+    .case-lib-single-btn + .case-lib-single-btn {
+      border-left: 1px solid var(--hairline);
+    }
+
+    .case-lib-single-btn:hover:not(:disabled) {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+    }
+
+    .case-lib-single-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .case-lib-progress {
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .case-lib-progress.visible {
+      display: flex;
+    }
+
+    .case-lib-bar-bg {
+      width: 100%;
+      height: 3px;
+      border-radius: 2px;
+      background: var(--hairline-strong);
+      overflow: hidden;
+    }
+
+    .case-lib-bar-fill {
+      width: 0%;
+      height: 100%;
+      background: var(--c-accent);
+      transition: width 120ms linear;
+    }
+
+    .case-lib-status {
+      font-size: var(--text-body);
+      font-variant-numeric: tabular-nums;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .case-lib-note {
+      font-size: var(--text-body);
+      color: var(--text-muted);
+      line-height: 1.45;
     }
 
     .diff-rank-item {
@@ -2945,6 +3166,7 @@
       getPhysicalZmm,
       getPhysicalZmmByK,
       setSlice,
+      loadFile: (role, file) => handleFileUpload(role, file),
       setWindow(ww, wl) {
         if (Number.isFinite(ww) && ww >= 1) {
           state.ww = ww;
@@ -3212,6 +3434,323 @@
     AppAPI.sidebar = SidebarManager;
     window.SidebarManager = SidebarManager;
     window.AppAPI = AppAPI;
+
+    /* 注册内置侧边栏模块：服务器病例库（支持加载整套、单独加载单项、IndexedDB 本地缓存与取消下载） */
+    (() => {
+      const CaseCache = (() => {
+        const DB_NAME = 'ct-viewer-case-cache';
+        const STORE = 'files';
+        let dbPromise = null;
+
+        function openDB() {
+          if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+          if (!dbPromise) {
+            dbPromise = new Promise((resolve) => {
+              try {
+                const req = indexedDB.open(DB_NAME, 1);
+                req.onupgradeneeded = () => {
+                  const db = req.result;
+                  if (!db.objectStoreNames.contains(STORE)) {
+                    db.createObjectStore(STORE);
+                  }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+              } catch {
+                resolve(null);
+              }
+            });
+          }
+          return dbPromise;
+        }
+
+        async function getBlob(key) {
+          const db = await openDB();
+          if (!db) return null;
+          return new Promise((resolve) => {
+            try {
+              const tx = db.transaction(STORE, 'readonly');
+              const req = tx.objectStore(STORE).get(key);
+              req.onsuccess = () => resolve(req.result || null);
+              req.onerror = () => resolve(null);
+            } catch {
+              resolve(null);
+            }
+          });
+        }
+
+        async function setBlob(key, blob) {
+          const db = await openDB();
+          if (!db) return;
+          return new Promise((resolve) => {
+            try {
+              const tx = db.transaction(STORE, 'readwrite');
+              tx.objectStore(STORE).put(blob, key);
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => resolve();
+            } catch {
+              resolve();
+            }
+          });
+        }
+
+        async function hasAll(urls) {
+          const db = await openDB();
+          if (!db) return false;
+          const checks = await Promise.all(urls.map((u) => new Promise((resolve) => {
+            try {
+              const tx = db.transaction(STORE, 'readonly');
+              const req = tx.objectStore(STORE).getKey(u);
+              req.onsuccess = () => resolve(Boolean(req.result));
+              req.onerror = () => resolve(false);
+            } catch {
+              resolve(false);
+            }
+          })));
+          return checks.every(Boolean);
+        }
+
+        return { getBlob, setBlob, hasAll };
+      })();
+
+      function formatMB(bytes) {
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      }
+
+      let manifestData = null;
+      let abortCtrl = null;
+      let isLoading = false;
+
+      SidebarManager.registerPanel({
+        id: 'case-library',
+        title: '服务器病例库',
+        order: 5,
+        collapsible: true,
+        defaultOpen: true,
+        render(container, api) {
+          const wrap = document.createElement('div');
+          wrap.className = 'case-lib-body';
+          wrap.innerHTML = '<div class="case-lib-note">正在读取服务器病例列表…</div>';
+          container.appendChild(wrap);
+
+          async function fetchWithProgress(url, expectedSize, signal, onBytes) {
+            const cached = await CaseCache.getBlob(url);
+            if (cached) {
+              onBytes(cached.size || expectedSize || 0, true);
+              return cached;
+            }
+
+            const resp = await fetch(url, { credentials: 'same-origin', signal });
+            if (!resp.ok) {
+              throw new Error(`服务器返回 HTTP ${resp.status}`);
+            }
+
+            if (!resp.body || !resp.body.getReader) {
+              const blob = await resp.blob();
+              onBytes(blob.size || expectedSize || 0, false);
+              await CaseCache.setBlob(url, blob);
+              return blob;
+            }
+
+            const reader = resp.body.getReader();
+            const chunks = [];
+            let received = 0;
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(value);
+              received += value.byteLength;
+              onBytes(received, false);
+            }
+            const blob = new Blob(chunks, { type: 'application/gzip' });
+            await CaseCache.setBlob(url, blob);
+            return blob;
+          }
+
+          async function initLibrary() {
+            try {
+              const resp = await fetch('./cases/manifest.json', { credentials: 'same-origin', cache: 'no-cache' });
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              const data = await resp.json();
+              if (!data || !Array.isArray(data.cases) || data.cases.length === 0) {
+                throw new Error('empty manifest');
+              }
+              manifestData = data;
+            } catch {
+              wrap.innerHTML = '<div class="case-lib-note">当前未检测到服务器病例库，请通过顶部按钮上传本地文件</div>';
+              return;
+            }
+
+            wrap.innerHTML = '';
+
+            const rowEl = document.createElement('div');
+            rowEl.className = 'case-lib-row';
+            const selectEl = document.createElement('select');
+            selectEl.className = 'case-lib-select';
+            selectEl.id = 'case-lib-select';
+            selectEl.setAttribute('aria-label', '选择服务器病例');
+
+            manifestData.cases.forEach((c) => {
+              const opt = document.createElement('option');
+              opt.value = c.id;
+              opt.textContent = `${c.label || c.id} (${formatMB(c.totalSize || 0)})`;
+              selectEl.appendChild(opt);
+            });
+            rowEl.appendChild(selectEl);
+
+            const metaEl = document.createElement('div');
+            metaEl.className = 'case-lib-meta';
+            const sizeInfoEl = document.createElement('span');
+            const cacheStateEl = document.createElement('span');
+            metaEl.appendChild(sizeInfoEl);
+            metaEl.appendChild(cacheStateEl);
+
+            const actionsEl = document.createElement('div');
+            actionsEl.className = 'case-lib-actions';
+            const loadAllBtn = document.createElement('button');
+            loadAllBtn.type = 'button';
+            loadAllBtn.className = 'case-lib-load-btn';
+            loadAllBtn.id = 'btn-case-load-all';
+            loadAllBtn.textContent = '加载整套';
+
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'case-lib-cancel-btn';
+            cancelBtn.id = 'btn-case-cancel';
+            cancelBtn.textContent = '取消';
+
+            actionsEl.appendChild(loadAllBtn);
+            actionsEl.appendChild(cancelBtn);
+
+            const singleRow = document.createElement('div');
+            singleRow.className = 'case-lib-single-row';
+            const singleLbl = document.createElement('span');
+            singleLbl.className = 'case-lib-single-label';
+            singleLbl.textContent = '单独加载：';
+            const singleStrip = document.createElement('div');
+            singleStrip.className = 'case-lib-single-strip';
+
+            const singleBtns = {};
+            for (const [role, title] of [['ct', 'CT'], ['iqqa', 'iQQA'], ['fused', '融合']]) {
+              const b = document.createElement('button');
+              b.type = 'button';
+              b.className = 'case-lib-single-btn';
+              b.id = `btn-case-load-${role}`;
+              b.textContent = title;
+              b.title = `仅从服务器加载当前病例的${title}文件`;
+              singleStrip.appendChild(b);
+              singleBtns[role] = b;
+            }
+            singleRow.appendChild(singleLbl);
+            singleRow.appendChild(singleStrip);
+
+            const progWrap = document.createElement('div');
+            progWrap.className = 'case-lib-progress';
+            progWrap.id = 'case-lib-progress';
+            const barBg = document.createElement('div');
+            barBg.className = 'case-lib-bar-bg';
+            const barFill = document.createElement('div');
+            barFill.className = 'case-lib-bar-fill';
+            barBg.appendChild(barFill);
+            const statusEl = document.createElement('div');
+            statusEl.className = 'case-lib-status';
+            statusEl.id = 'case-lib-status';
+            progWrap.appendChild(barBg);
+            progWrap.appendChild(statusEl);
+
+            wrap.appendChild(rowEl);
+            wrap.appendChild(metaEl);
+            wrap.appendChild(actionsEl);
+            wrap.appendChild(singleRow);
+            wrap.appendChild(progWrap);
+
+            const getSelectedCase = () =>
+              manifestData.cases.find((c) => c.id === selectEl.value) || manifestData.cases[0];
+
+            const refreshCaseMeta = async () => {
+              const item = getSelectedCase();
+              if (!item) return;
+              const urls = ['ct', 'iqqa', 'fused'].map((r) => item.files[r].url);
+              const cached = await CaseCache.hasAll(urls);
+              const mb = item.totalSize / (1024 * 1024);
+              sizeInfoEl.textContent = mb > 20 ? `约 ${mb.toFixed(1)} MB (较大)` : `共 ${mb.toFixed(1)} MB`;
+              cacheStateEl.textContent = cached ? '已缓存 · 秒开' : '未缓存';
+              cacheStateEl.className = cached ? 'case-lib-cache-hit' : '';
+            };
+
+            const setBusy = (busy) => {
+              isLoading = busy;
+              selectEl.disabled = busy;
+              loadAllBtn.disabled = busy;
+              for (const role of ['ct', 'iqqa', 'fused']) {
+                singleBtns[role].disabled = busy;
+              }
+              cancelBtn.classList.toggle('visible', busy);
+            };
+
+            const loadRoles = async (roles) => {
+              if (isLoading) return;
+              const item = getSelectedCase();
+              if (!item) return;
+
+              abortCtrl = new AbortController();
+              setBusy(true);
+              progWrap.classList.add('visible');
+
+              const totalBytes = roles.reduce((acc, r) => acc + (item.files[r].size || 0), 0);
+              const roleBytes = { ct: 0, iqqa: 0, fused: 0 };
+
+              const updateProg = (labelText) => {
+                const loaded = roles.reduce((acc, r) => acc + roleBytes[r], 0);
+                const pct = totalBytes > 0 ? Math.min(100, Math.round((loaded / totalBytes) * 100)) : 0;
+                barFill.style.width = `${pct}%`;
+                statusEl.textContent = `${labelText} ${pct}% · ${formatMB(loaded)} / ${formatMB(totalBytes)}`;
+              };
+
+              try {
+                updateProg('准备加载');
+                for (const role of roles) {
+                  const meta = item.files[role];
+                  const blob = await fetchWithProgress(meta.url, meta.size, abortCtrl.signal, (bytes, fromCache) => {
+                    roleBytes[role] = bytes;
+                    updateProg(fromCache ? '读取缓存' : '加载中');
+                  });
+                  roleBytes[role] = blob.size || meta.size;
+                  const file = new File([blob], `${item.id}_${role}.nii.gz`, { type: 'application/gzip' });
+                  await api.loadFile(role, file);
+                }
+                barFill.style.width = '100%';
+                statusEl.textContent = `已加载 ${item.label || item.id}`;
+                await refreshCaseMeta();
+              } catch (err) {
+                if (err && err.name === 'AbortError') {
+                  statusEl.textContent = '已取消加载';
+                  barFill.style.width = '0%';
+                } else {
+                  statusEl.textContent = `加载失败：${err && err.message ? err.message : '网络错误'}`;
+                }
+              } finally {
+                abortCtrl = null;
+                setBusy(false);
+              }
+            };
+
+            selectEl.addEventListener('change', refreshCaseMeta);
+            loadAllBtn.addEventListener('click', () => loadRoles(['ct', 'iqqa', 'fused']));
+            cancelBtn.addEventListener('click', () => {
+              if (abortCtrl) abortCtrl.abort();
+            });
+            for (const role of ['ct', 'iqqa', 'fused']) {
+              singleBtns[role].addEventListener('click', () => loadRoles([role]));
+            }
+
+            refreshCaseMeta();
+          }
+
+          initLibrary();
+        },
+      });
+    })();
 
     /* 注册内置侧边栏模块：差异切片排序定位（支持全部或任选四种分割类别单独排序） */
     (() => {

@@ -1,4 +1,5 @@
 Data/
+cases/
 *.nii
 *.nii.gz
 .DS_Store
